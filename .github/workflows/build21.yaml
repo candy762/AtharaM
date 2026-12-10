@@ -28,6 +28,16 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
 
+      - name: Install NDK and point AGP at glslc
+        run: |
+          # AGP 9 requires glslc.dir in local.properties when shaders are compiled
+          NDK_VERSION=28.2.13676358
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}"
+          GLSLC_DIR="$ANDROID_HOME/ndk/${NDK_VERSION}/shader-tools/linux-x86_64"
+          test -x "$GLSLC_DIR/glslc"
+          echo "glslc.dir=${GLSLC_DIR}" >> local.properties
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 

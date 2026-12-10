@@ -38,3 +38,10 @@ and watch `adb logcat -s VkMap`.
 - No validation layers packaged; back-face culling off
 - If AGP rejects `buildFeatures { shaders = true }`, compile the GLSL with the NDK's `glslc`
   and put the `.spv` files in `app/src/main/assets/shaders/`
+
+## Build note (AGP 9)
+AGP 9 requires `glslc.dir` in `local.properties` to compile shaders. Locally add, e.g.:
+
+    glslc.dir=/path/to/Android/sdk/ndk/28.2.13676358/shader-tools/<linux-x86_64|darwin-x86_64|windows-x86_64>
+
+CI does this in the "Install NDK and point AGP at glslc" step (see build21.yaml).

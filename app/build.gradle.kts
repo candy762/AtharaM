@@ -12,6 +12,7 @@ plugins {
 android {
     namespace = "org.example.vkmap"
     compileSdk = 37
+    ndkVersion = "28.2.13676358"   // pinned: CI writes glslc.dir for exactly this NDK
 
     defaultConfig {
         applicationId = "org.example.vkmap"
