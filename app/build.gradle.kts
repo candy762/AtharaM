@@ -1,39 +1,37 @@
 /*
- * Vulkan map skeleton. AGP 9 built-in Kotlin: do NOT apply the
- * org.jetbrains.kotlin.android plugin. No Compose, no AndroidX deps:
- * a plain Activity hosts a SurfaceView that the C++ renderer draws into.
+ * App module. Uses Jetpack Compose for UI.
+ *
+ * No separate org.jetbrains.kotlin.android plugin is applied: AGP 9's
+ * built-in Kotlin support handles Kotlin sources automatically, and
+ * errors out if that plugin is applied alongside it. The Compose
+ * compiler, however, is a distinct Kotlin compiler plugin
+ * (org.jetbrains.kotlin.plugin.compose) and must still be applied
+ * explicitly, pinned to a Kotlin version compatible with AGP 9's
+ * bundled Kotlin compiler.
  */
+
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
-    namespace = "org.example.vkmap"
+    namespace = "org.example.test"
     compileSdk = 37
-    ndkVersion = "28.2.13676358"   // pinned: CI writes glslc.dir for exactly this NDK
 
     defaultConfig {
-        applicationId = "org.example.vkmap"
-        minSdk = 30            // Vulkan 1.1 is guaranteed on API 30+ devices that declare it
+        applicationId = "org.example.test"
+        minSdk = 30
         targetSdk = 37
         versionCode = 1
-        versionName = "0.1"
-
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        versionName = "1.0"
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
+    buildFeatures {
+        compose = true
     }
-
-    // GLSL in src/main/shaders/ is compiled to SPIR-V by AGP (NDK's glslc)
-    // and packaged as assets/shaders/<name>.spv, e.g. shaders/terrain.vert.spv
-    buildFeatures { shaders = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -42,5 +40,21 @@ android {
 }
 
 kotlin {
-    compilerOptions { jvmTarget.set(JvmTarget.JVM_21) }
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_21)
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.ui)
+    implementation(libs.androidx.ui.graphics)
+    implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.material3)
+    implementation(libs.maplibre.android)
+    debugImplementation(libs.androidx.ui.tooling)
 }

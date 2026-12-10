@@ -1,0 +1,494 @@
+package org.example.test
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.graphics.Color as AColor
+import android.content.Context
+import android.location.Location
+import android.os.Bundle
+import android.os.Looper
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.example.test.ui.theme.TestTheme
+import org.json.JSONArray
+import org.json.JSONObject
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.location.LocationComponentActivationOptions
+import org.maplibre.android.location.engine.LocationEngineCallback
+import org.maplibre.android.location.engine.LocationEngineRequest
+import org.maplibre.android.location.engine.LocationEngineResult
+import org.maplibre.android.location.modes.CameraMode
+import org.maplibre.android.location.modes.RenderMode
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.FillExtrusionLayer
+import org.maplibre.android.style.layers.PropertyFactory.*
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        MapLibre.getInstance(this) // must run before any MapView is created
+        enableEdgeToEdge()
+        setContent { TestTheme { MapScreen() } }
+    }
+}
+
+// ---------------------------------------------------------------- data
+
+data class Pin(val id: Long, val title: String, val lat: Double, val lon: Double)
+data class SearchHit(val name: String, val lat: Double, val lon: Double)
+
+private const val LIBERTY_STYLE = "https://tiles.openfreemap.org/styles/liberty"
+
+private const val PINS_SOURCE = "pins-source"
+private const val PINS_LAYER = "pins-layer" // 3D extruded pins
+private const val TILT_3D = 60.0
+private const val ZOOM_STREET = 17.0 // street-level view
+
+// ---------------------------------------------------------------- helpers
+
+/** Nominatim geocoding (OpenStreetMap). Fine for demos; respect their usage policy in production. */
+private suspend fun geocode(query: String): List<SearchHit> = withContext(Dispatchers.IO) {
+    val url = URL("https://nominatim.openstreetmap.org/search?format=json&limit=6&q=" +
+            URLEncoder.encode(query, "UTF-8"))
+    val c = url.openConnection() as HttpURLConnection
+    c.setRequestProperty("User-Agent", "org.example.test-maplibre-demo/1.0")
+    c.connectTimeout = 8000; c.readTimeout = 8000
+    try {
+        val arr = JSONArray(c.inputStream.bufferedReader().readText())
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            SearchHit(o.getString("display_name"), o.getString("lat").toDouble(), o.getString("lon").toDouble())
+        }
+    } finally { c.disconnect() }
+}
+
+/** Adds extruded buildings if the style has an OpenMapTiles source but no 3D layer yet. */
+private fun ensureBuildings3D(style: Style) {
+    if (style.getSource("openmaptiles") == null) return
+    if (style.layers.any { it.id == "building-3d" || it.id == "buildings-3d" }) return
+    val layer = FillExtrusionLayer("buildings-3d", "openmaptiles").withSourceLayer("building")
+    layer.minZoom = 14f
+    layer.setProperties(
+        fillExtrusionColor(AColor.rgb(205, 200, 195)),
+        fillExtrusionHeight(Expression.get("render_height")),
+        fillExtrusionBase(Expression.get("render_min_height")),
+        fillExtrusionOpacity(0.85f),
+    )
+    style.addLayer(layer)
+}
+
+private fun addPinsLayer(style: Style) {
+    style.addSource(GeoJsonSource(PINS_SOURCE, FeatureCollection.fromFeatures(emptyList<Feature>())))
+    style.addLayer(
+        FillExtrusionLayer(PINS_LAYER, PINS_SOURCE).withProperties(
+            fillExtrusionColor(Expression.toColor(Expression.get("color"))),
+            fillExtrusionBase(Expression.get("base")),
+            fillExtrusionHeight(Expression.get("top")),
+            fillExtrusionOpacity(1f),
+        )
+    )
+}
+
+/** Square footprint of [halfM] metres around a point. */
+private fun square(lat: Double, lon: Double, halfM: Double): Polygon {
+    val dLat = halfM / 111_320.0
+    val dLon = halfM / (111_320.0 * cos(Math.toRadians(lat)).coerceAtLeast(0.01))
+    val a = Point.fromLngLat(lon - dLon, lat - dLat)
+    val ring = listOf(a, Point.fromLngLat(lon + dLon, lat - dLat),
+        Point.fromLngLat(lon + dLon, lat + dLat), Point.fromLngLat(lon - dLon, lat + dLat), a)
+    return Polygon.fromLngLats(listOf(ring))
+}
+
+/** Each pin = a pole + a head, extruded upward from the ground. Sizes scale with zoom so pins stay visible. */
+private fun List<Pin>.toCollection(zoom: Double): FeatureCollection {
+    val s = 2.0.pow(16.0 - zoom.coerceIn(1.0, 20.0)).coerceAtLeast(0.25)
+    fun part(p: Pin, half: Double, base: Double, top: Double, color: String) =
+        Feature.fromGeometry(square(p.lat, p.lon, half * s)).also {
+            it.addNumberProperty("id", p.id)
+            it.addNumberProperty("base", base * s)
+            it.addNumberProperty("top", top * s)
+            it.addStringProperty("color", color)
+        }
+    return FeatureCollection.fromFeatures(flatMap {
+        listOf(
+            part(it, half = 2.0, base = 0.0, top = 30.0, color = "#424242"),   // pole
+            part(it, half = 8.0, base = 30.0, top = 55.0, color = "#E53935"),  // head
+        )
+    })
+}
+
+private const val KEY_PINS = "saved_pins"
+
+private fun savePins(ctx: Context, pins: List<Pin>) {
+    val arr = JSONArray()
+    pins.forEach { arr.put(JSONObject().put("id", it.id).put("title", it.title).put("lat", it.lat).put("lon", it.lon)) }
+    ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).edit().putString(KEY_PINS, arr.toString()).apply()
+}
+
+private fun loadPins(ctx: Context): List<Pin> = runCatching {
+    val arr = JSONArray(ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).getString(KEY_PINS, "[]"))
+    (0 until arr.length()).map {
+        val o = arr.getJSONObject(it)
+        Pin(o.getLong("id"), o.getString("title"), o.getDouble("lat"), o.getDouble("lon"))
+    }
+}.getOrDefault(emptyList())
+
+private const val PREFS = "map_prefs"
+private const val KEY_CAM = "last_camera"
+
+private fun saveCamera(ctx: Context, p: CameraPosition) {
+    val t = p.target ?: return
+    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        .putString(KEY_CAM, "${t.latitude},${t.longitude},${p.zoom},${p.bearing},${p.tilt}").apply()
+}
+
+private fun loadCamera(ctx: Context): CameraPosition? {
+    val v = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CAM, null)?.split(",") ?: return null
+    if (v.size != 5) return null
+    return runCatching {
+        CameraPosition.Builder().target(LatLng(v[0].toDouble(), v[1].toDouble()))
+            .zoom(v[2].toDouble()).bearing(v[3].toDouble()).tilt(v[4].toDouble()).build()
+    }.getOrNull()
+}
+
+// ---------------------------------------------------------------- UI
+
+@OptIn(ExperimentalMaterial3Api::class)
+@SuppressLint("MissingPermission")
+@Composable
+fun MapScreen() {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+
+    val mapView = remember { MapView(context).apply { layoutParams = ViewGroup.LayoutParams(-1, -1) } }
+    var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var styleVersion by remember { mutableIntStateOf(0) }   // bumps each time a style finishes loading
+    var zoom by remember { mutableDoubleStateOf(3.0) }
+    var hasLocation by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED)
+    }
+
+    val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
+    var selected by remember { mutableStateOf<Pin?>(null) }
+
+    var indoor by remember { mutableStateOf(false) }
+    var level by remember { mutableIntStateOf(0) }
+    var venue by remember { mutableStateOf<IndoorVenue?>(null) }
+    var nextId by remember { mutableLongStateOf((pins.maxOfOrNull { it.id } ?: 0L) + 1L) }
+
+    var query by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        hasLocation = it[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                it[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    }
+
+    // --- MapView lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_CREATE -> mapView.onCreate(null)
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    fun addPin(title: String, lat: Double, lon: Double): Pin {
+        val p = Pin(nextId++, title, lat, lon)
+        pins.add(p); selected = p
+        return p
+    }
+
+    // --- one-time map setup + click listeners
+    LaunchedEffect(Unit) {
+        mapView.getMapAsync { m ->
+            map = m
+            m.uiSettings.isCompassEnabled = true
+            m.uiSettings.isAttributionEnabled = true
+            m.setMinZoomPreference(1.0)
+            // start from the last viewed place (or a tilted world view the very first time)
+            m.cameraPosition = loadCamera(context) ?: CameraPosition.Builder().zoom(3.0).tilt(TILT_3D).build()
+            m.uiSettings.isTiltGesturesEnabled = true
+            m.uiSettings.isRotateGesturesEnabled = true // free rotation by gesture
+            m.addOnCameraIdleListener {
+                zoom = m.cameraPosition.zoom
+                saveCamera(context, m.cameraPosition)
+            }
+            m.addOnMapClickListener { latLng ->
+                val pt = m.projection.toScreenLocation(latLng)
+                val f = m.queryRenderedFeatures(pt, PINS_LAYER).firstOrNull()
+                val id = f?.getNumberProperty("id")?.toLong()
+                selected = pins.firstOrNull { it.id == id }
+                selected != null
+            }
+            m.addOnMapLongClickListener { latLng ->
+                addPin("Dropped pin", latLng.latitude, latLng.longitude); true
+            }
+        }
+    }
+
+    // --- load the single 3D style (Liberty)
+    LaunchedEffect(map) {
+        val m = map ?: return@LaunchedEffect
+        m.setStyle(Style.Builder().fromUri(LIBERTY_STYLE)) { style ->
+            ensureBuildings3D(style)
+            Indoor.addLayers(style)
+            addPinsLayer(style)
+            styleVersion++
+        }
+    }
+
+    // --- persist pins whenever they change
+    LaunchedEffect(pins.toList()) { savePins(context, pins.toList()) }
+
+    // --- push pins into the style whenever they (or the style) change
+    val zoomKey = (zoom * 2).roundToInt()
+    LaunchedEffect(styleVersion, pins.toList(), zoomKey) {
+        map?.getStyle { it.getSourceAs<GeoJsonSource>(PINS_SOURCE)?.setGeoJson(pins.toList().toCollection(zoom)) }
+    }
+
+    // --- indoor mode: venue visibility, selected floor, hide outdoor buildings
+    LaunchedEffect(styleVersion, indoor, level, venue) {
+        if (styleVersion == 0) return@LaunchedEffect
+        map?.getStyle { Indoor.apply(it, indoor, level, venue) }
+    }
+
+    // --- user location: show the blue dot, and center on the user ONCE (no continuous following)
+    var centeredOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(map, hasLocation, styleVersion) {
+        val m = map ?: return@LaunchedEffect
+        if (!hasLocation || styleVersion == 0) return@LaunchedEffect
+        m.getStyle { style ->
+            val lc = m.locationComponent
+            if (!lc.isLocationComponentActivated) {
+                lc.activateLocationComponent(
+                    LocationComponentActivationOptions.builder(context, style).useDefaultLocationEngine(true).build()
+                )
+            }
+            lc.isLocationComponentEnabled = true
+            lc.renderMode = RenderMode.COMPASS
+            lc.cameraMode = CameraMode.NONE
+
+            if (centeredOnce) return@getStyle
+            fun centerOn(loc: Location) {
+                m.moveCamera(CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder(m.cameraPosition)
+                        .target(LatLng(loc.latitude, loc.longitude)).zoom(ZOOM_STREET).tilt(TILT_3D).build()))
+                centeredOnce = true
+            }
+            val last = lc.lastKnownLocation
+            if (last != null) {
+                centerOn(last)
+            } else {
+                // no fix yet: wait for the first one, center once, then stop listening
+                val engine = lc.locationEngine
+                val cb = object : LocationEngineCallback<LocationEngineResult> {
+                    override fun onSuccess(result: LocationEngineResult?) {
+                        val loc = result?.lastLocation ?: return
+                        if (!centeredOnce) centerOn(loc)
+                        engine?.removeLocationUpdates(this)
+                    }
+                    override fun onFailure(exception: Exception) {}
+                }
+                engine?.requestLocationUpdates(
+                    LocationEngineRequest.Builder(1000L)
+                        .setPriority(LocationEngineRequest.PRIORITY_HIGH_ACCURACY).build(),
+                    cb, Looper.getMainLooper()
+                )
+            }
+        }
+    }
+
+    // --- ask for permission on first launch
+    LaunchedEffect(Unit) {
+        if (!hasLocation) permissionLauncher.launch(
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        )
+    }
+
+    fun flyTo(lat: Double, lon: Double, zoom: Double = ZOOM_STREET) {
+        val m = map ?: return
+        if (m.locationComponent.isLocationComponentActivated) m.locationComponent.cameraMode = CameraMode.NONE
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).tilt(TILT_3D).build()
+        ), 1500)
+    }
+
+    fun runSearch() {
+        if (query.isBlank()) return
+        searching = true; searchError = null
+        scope.launch {
+            try { hits = geocode(query.trim()); if (hits.isEmpty()) searchError = "No results" }
+            catch (e: Exception) { searchError = "Search failed: ${e.message}" }
+            searching = false
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+
+        // ---- search bar + results
+        Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Search places…") },
+                trailingIcon = {
+                    if (searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else if (query.isNotEmpty()) TextButton({ query = ""; hits = emptyList(); searchError = null }) { Text("Clear") }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                ),
+            )
+            if (hits.isNotEmpty() || searchError != null) {
+                Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    searchError?.let { Text(it, Modifier.padding(12.dp)) }
+                    hits.forEach { h ->
+                        Text(
+                            h.name, maxLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    addPin(h.name.substringBefore(","), h.lat, h.lon)
+                                    flyTo(h.lat, h.lon); hits = emptyList()
+                                }
+                                .padding(12.dp),
+                        )
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+
+        // ---- right-hand controls
+        Column(
+            Modifier.align(Alignment.CenterEnd).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            SmallFloatingActionButton(onClick = {
+                if (!hasLocation) {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                } else map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation?.let {
+                    flyTo(it.latitude, it.longitude)
+                }
+            }) {
+                val c = LocalContentColor.current
+                Canvas(Modifier.size(24.dp).semantics { contentDescription = "My location" }) {
+                    val ctr = Offset(size.width / 2, size.height / 2)
+                    val r = size.minDimension * 0.28f
+                    val w = 2.dp.toPx()
+                    drawCircle(c, radius = r, center = ctr, style = Stroke(w))          // ring
+                    drawCircle(c, radius = r * 0.45f, center = ctr)                      // center dot
+                    val tick = size.minDimension * 0.16f
+                    val edge = size.minDimension / 2
+                    drawLine(c, Offset(ctr.x, ctr.y - edge), Offset(ctr.x, ctr.y - edge + tick), w)
+                    drawLine(c, Offset(ctr.x, ctr.y + edge), Offset(ctr.x, ctr.y + edge - tick), w)
+                    drawLine(c, Offset(ctr.x - edge, ctr.y), Offset(ctr.x - edge + tick, ctr.y), w)
+                    drawLine(c, Offset(ctr.x + edge, ctr.y), Offset(ctr.x + edge - tick, ctr.y), w)
+                }
+            }
+            SmallFloatingActionButton(onClick = {
+                val m = map ?: return@SmallFloatingActionButton
+                if (indoor) { indoor = false } else {
+                    val v = venue ?: Indoor.demoVenue(m.cameraPosition.target ?: LatLng(0.0, 0.0)).also { venue = it }
+                    level = 0; indoor = true
+                    flyTo(v.origin.latitude, v.origin.longitude, 19.0)
+                }
+            }) { Text(if (indoor) "Out" else "In") }
+        }
+
+        // ---- floor selector (indoor mode only)
+        if (indoor) venue?.let { v ->
+            Column(
+                Modifier.align(Alignment.CenterStart).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                v.levels.reversed().forEach { lv ->
+                    SmallFloatingActionButton(
+                        onClick = { level = lv },
+                        containerColor = if (lv == level) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surface,
+                    ) { Text("L$lv") }
+                }
+            }
+        }
+
+        // ---- marker popup
+        selected?.let { pin ->
+            Card(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(pin.title, style = MaterialTheme.typography.titleMedium)
+                    Text("%.5f, %.5f".format(pin.lat, pin.lon), style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton({ flyTo(pin.lat, pin.lon) }) { Text("Zoom") }
+                        TextButton({ pins.remove(pin); selected = null }) { Text("Remove") }
+                        TextButton({ selected = null }) { Text("Close") }
+                    }
+                }
+            }
+        }
+    }
+}
