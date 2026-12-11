@@ -41,6 +41,17 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Cache offline map libraries
+        id: offline-libs
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/map/lib
+          key: offline-map-libs-${{ hashFiles('app/build.gradle.kts') }}
+
+      - name: Fetch offline map libraries
+        if: steps.offline-libs.outputs.cache-hit != 'true'
+        run: ./gradlew :app:fetchOfflineAssets
+
       - name: Run Verification & Tests
         run: ./gradlew check
 
