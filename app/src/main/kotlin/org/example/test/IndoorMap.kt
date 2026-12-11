@@ -25,7 +25,7 @@ class Model3D(val name: String, val parts: List<ModelPart>) {
         fun desk(color: String = "#8D6E63") = Model3D("desk", buildList {
             add(ModelPart(0.0, 0.0, 1.6, 0.8, 0.70, 0.76, color))                       // top
             for (lx in listOf(0.0, 1.5)) for (ly in listOf(0.0, 0.7))
-                add(ModelPart(lx, ly, 0.1, 0.1, 0.0, 0.70, "#5D4037"))                    // legs
+                add(ModelPart(lx, ly, 0.1, 0.1, 0.0, 0.72, "#5D4037"))                    // legs
         })
 
         fun pyramid(tiers: Int = 4, color: String = "#FFB300") = Model3D("pyramid", (0 until tiers).map {
@@ -73,7 +73,7 @@ object Indoor {
         style.getLayerAs<FillExtrusionLayer>(LAYER)
             ?.setFilter(Expression.lte(Expression.get("level"), Expression.literal(level)))
         style.layers
-            .filter { (it is FillExtrusionLayer && it.id.contains("building")) || it.id == "building-contact-shadow" }
+            .filter { (it is FillExtrusionLayer && it.id.contains("building")) || it.id == "building-contact-shadow" || it.id == Infra.LAYER }
             .forEach { it.setProperties(visibility(if (enabled) Property.NONE else Property.VISIBLE)) }
     }
 
@@ -91,8 +91,8 @@ object Indoor {
             box(0.0, 0.0, 30.0, 20.0, base, wallBase, "#9E9E9E", "floor")                // slab
             box(0.0, 0.0, 30.0, 0.3, wallBase, wallTop, "#EEEEEE", "wall")               // south
             box(0.0, 19.7, 30.0, 0.3, wallBase, wallTop, "#EEEEEE", "wall")              // north
-            box(0.0, 0.0, 0.3, 20.0, wallBase, wallTop, "#EEEEEE", "wall")               // west
-            box(29.7, 0.0, 0.3, 20.0, wallBase, wallTop, "#EEEEEE", "wall")              // east
+            box(0.0, 0.3, 0.3, 19.4, wallBase, wallTop, "#EEEEEE", "wall")               // west (between N/S walls: no overlap = no z-fighting)
+            box(29.7, 0.3, 0.3, 19.4, wallBase, wallTop, "#EEEEEE", "wall")              // east
             box(14.85, 0.3, 0.3, 7.0, wallBase, wallTop, "#EEEEEE", "wall")              // divider (door gap 7.3-13)
             box(14.85, 13.0, 0.3, 6.7, wallBase, wallTop, "#EEEEEE", "wall")
 

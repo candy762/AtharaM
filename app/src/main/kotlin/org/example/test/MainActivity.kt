@@ -36,6 +36,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.example.test.ui.theme.TestTheme
@@ -192,7 +193,7 @@ private fun List<Pin>.toCollection(zoom: Double): FeatureCollection {
         }
     return FeatureCollection.fromFeatures(flatMap {
         listOf(
-            part(it, half = 2.0, base = 0.0, top = 30.0, color = "#424242"),   // pole
+            part(it, half = 2.0, base = 0.0, top = 30.5, color = "#424242"),   // pole (pokes into the head: no coplanar faces)
             part(it, half = 8.0, base = 30.0, top = 55.0, color = "#E53935"),  // head
         )
     })
@@ -246,6 +247,7 @@ fun MapScreen() {
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleVersion by remember { mutableIntStateOf(0) }   // bumps each time a style finishes loading
     var zoom by remember { mutableDoubleStateOf(3.0) }
+    var infraTick by remember { mutableIntStateOf(0) } // bumps when the camera settles; drives infrastructure refresh
     var zoomKey by remember { mutableIntStateOf(12) } // zoom in quarter steps; pins rescale smoothly while zooming
     var hasLocation by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -306,13 +308,12 @@ fun MapScreen() {
             m.cameraPosition = loadCamera(context) ?: CameraPosition.Builder().zoom(3.0).tilt(TILT_3D).build()
             m.uiSettings.isTiltGesturesEnabled = true
             m.uiSettings.isRotateGesturesEnabled = true // free rotation by gesture
-            m.addOnCameraMoveListener {
-                val k = (m.cameraPosition.zoom * 4).roundToInt()
-                if (k != zoomKey) zoomKey = k // state only changes per quarter zoom step, not every frame
-            }
+            // Everything that rebuilds GeoJSON waits for the camera to SETTLE. Updating it while the
+            // user pinches/pans re-parsed the source every quarter zoom step and made 3D objects flash.
             m.addOnCameraIdleListener {
                 zoom = m.cameraPosition.zoom
                 zoomKey = (zoom * 4).roundToInt()
+                infraTick++
                 saveCamera(context, m.cameraPosition)
             }
             m.addOnMapClickListener { latLng ->
@@ -336,6 +337,7 @@ fun MapScreen() {
             keepExtrusionsVisible(style)
             ensureContactShadow(style)
             Indoor.addLayers(style)
+            Infra.addLayer(style) // real bridges / tunnels / stairs + curved props
             addPinsLayer(style)
             styleVersion++
         }
@@ -347,6 +349,28 @@ fun MapScreen() {
     // --- push pins into the style whenever they (or the style) change
     LaunchedEffect(styleVersion, pins.toList(), zoomKey) {
         map?.getStyle { it.getSourceAs<GeoJsonSource>(PINS_SOURCE)?.setGeoJson(pins.toList().toCollection(zoomKey / 4.0)) }
+    }
+
+    // --- real infrastructure: read bridge/tunnel/steps lines from the loaded tiles, build curved 3D
+    //     geometry off the main thread, then swap it in atomically (old data stays until new is ready)
+    LaunchedEffect(styleVersion, infraTick, indoor) {
+        val m = map ?: return@LaunchedEffect
+        if (styleVersion == 0 || indoor) return@LaunchedEffect
+        val z = m.cameraPosition.zoom
+        if (z < 15.0) return@LaunchedEffect
+        delay(300) // let tiles finish loading after the move; cancelled if the camera moves again
+        val style = m.style ?: return@LaunchedEffect
+        val raw = Infra.queryRaw(m, style)
+        val c = m.cameraPosition.target ?: return@LaunchedEffect
+        val cellLat = Math.floor(c.latitude / 0.004) * 0.004 + 0.002
+        val cellLon = Math.floor(c.longitude / 0.004) * 0.004 + 0.002
+        val seed = (Math.floor(c.latitude / 0.004) * 7919 + Math.floor(c.longitude / 0.004) * 104729).toInt()
+        val fc = withContext(Dispatchers.Default) {
+            val infra = Infra.generate(raw).features() ?: emptyList()
+            val props = if (z >= 16.0) Infra.demoProps(cellLat, cellLon, seed).features() ?: emptyList() else emptyList()
+            FeatureCollection.fromFeatures(infra + props)
+        }
+        style.getSourceAs<GeoJsonSource>(Infra.SOURCE)?.setGeoJson(fc)
     }
 
     // --- indoor mode: venue visibility, selected floor, hide outdoor buildings
