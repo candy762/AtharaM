@@ -58,6 +58,7 @@ import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
@@ -132,6 +133,13 @@ private fun keepExtrusionsVisible(style: Style) {
         .forEach { it.maxZoom = 24f }
 }
 
+/** Buildings become translucent so the road / rail / bridge shapes read clearly through and in front of them. */
+private fun fadeBuildings(style: Style) {
+    style.layers.filterIsInstance<FillExtrusionLayer>()
+        .filter { it.id.contains("building") }
+        .forEach { it.setProperties(fillExtrusionOpacity(0.35f)) }
+}
+
 private const val CONTACT_SHADOW = "building-contact-shadow"
 
 /**
@@ -142,21 +150,23 @@ private const val CONTACT_SHADOW = "building-contact-shadow"
 private fun ensureContactShadow(style: Style) {
     if (style.getSource("openmaptiles") == null) return
     if (style.getLayer(CONTACT_SHADOW) != null) return
-    val below = style.layers.firstOrNull { it is FillExtrusionLayer && it.id.contains("building") }?.id ?: return
-    style.addLayerBelow(
-        LineLayer(CONTACT_SHADOW, "openmaptiles").withSourceLayer("building").withProperties(
-            lineColor(AColor.BLACK),
-            lineOpacity(0.28f),
-            lineBlur(6f),
-            lineWidth(
-                Expression.interpolate(
-                    Expression.linear(), Expression.zoom(),
-                    Expression.stop(15, 3f), Expression.stop(19, 14f),
-                )
-            ),
+    val ext = style.layers.firstOrNull { it is FillExtrusionLayer && it.id.contains("building") } as? FillExtrusionLayer ?: return
+    val shadow = LineLayer(CONTACT_SHADOW, "openmaptiles").withSourceLayer("building").withProperties(
+        lineColor(AColor.BLACK),
+        lineOpacity(0.18f),
+        lineBlur(6f),
+        lineJoin(Property.LINE_JOIN_ROUND), // mitre joins were drawing black spikes at every corner
+        lineCap(Property.LINE_CAP_ROUND),
+        lineWidth(
+            Expression.interpolate(
+                Expression.linear(), Expression.zoom(),
+                Expression.stop(15, 3f), Expression.stop(19, 14f),
+            )
         ),
-        below,
     )
+    // only outline buildings that are really extruded, so no shadow appears under a missing building
+    runCatching { ext.filter?.let { shadow.setFilter(it) } }
+    style.addLayerBelow(shadow, ext.id)
 }
 
 private fun addPinsLayer(style: Style) {
@@ -335,6 +345,7 @@ fun MapScreen() {
         m.setStyle(Style.Builder().fromUri(LIBERTY_STYLE)) { style ->
             ensureBuildings3D(style)
             keepExtrusionsVisible(style)
+            fadeBuildings(style)
             ensureContactShadow(style)
             Indoor.addLayers(style)
             Infra.addLayer(style) // real bridges / tunnels / stairs + curved props
@@ -351,26 +362,28 @@ fun MapScreen() {
         map?.getStyle { it.getSourceAs<GeoJsonSource>(PINS_SOURCE)?.setGeoJson(pins.toList().toCollection(zoomKey / 4.0)) }
     }
 
-    // --- real infrastructure: read bridge/tunnel/steps lines from the loaded tiles, build curved 3D
-    //     geometry off the main thread, then swap it in atomically (old data stays until new is ready)
+    // --- real infrastructure (roads, curbs, sidewalks, rails, platforms, bridges, tunnels, stairs):
+    //     read lines from the loaded vector tiles, build curved 3D geometry off the main thread, then
+    //     swap it in atomically. Retries while tiles are still loading, so nothing needs a nudge to appear.
+    var lastInfraKey by remember { mutableStateOf("") }
     LaunchedEffect(styleVersion, infraTick, indoor) {
         val m = map ?: return@LaunchedEffect
         if (styleVersion == 0 || indoor) return@LaunchedEffect
         val z = m.cameraPosition.zoom
-        if (z < 15.0) return@LaunchedEffect
-        delay(300) // let tiles finish loading after the move; cancelled if the camera moves again
+        if (z < Infra.MIN_ZOOM) return@LaunchedEffect
         val style = m.style ?: return@LaunchedEffect
-        val raw = Infra.queryRaw(m, style)
-        val c = m.cameraPosition.target ?: return@LaunchedEffect
-        val cellLat = Math.floor(c.latitude / 0.004) * 0.004 + 0.002
-        val cellLon = Math.floor(c.longitude / 0.004) * 0.004 + 0.002
-        val seed = (Math.floor(c.latitude / 0.004) * 7919 + Math.floor(c.longitude / 0.004) * 104729).toInt()
-        val fc = withContext(Dispatchers.Default) {
-            val infra = Infra.generate(raw).features() ?: emptyList()
-            val props = if (z >= 16.0) Infra.demoProps(cellLat, cellLon, seed).features() ?: emptyList() else emptyList()
-            FeatureCollection.fromFeatures(infra + props)
+        var raw = emptyList<Infra.Raw>()
+        for (attempt in 0 until 6) {
+            delay(if (attempt == 0) 300L else 1200L) // cancelled automatically if the camera moves again
+            raw = Infra.queryRaw(m, style)
+            if (raw.isNotEmpty()) break
         }
+        if (raw.isEmpty()) return@LaunchedEffect
+        val key = "$styleVersion:${raw.size}:${raw.sumOf { it.pts.size }}:${z >= 16.0}"
+        if (key == lastInfraKey) return@LaunchedEffect // same data: don't reset the source (that caused flashing)
+        val fc = withContext(Dispatchers.Default) { Infra.generate(raw, z) }
         style.getSourceAs<GeoJsonSource>(Infra.SOURCE)?.setGeoJson(fc)
+        lastInfraKey = key
     }
 
     // --- indoor mode: venue visibility, selected floor, hide outdoor buildings
