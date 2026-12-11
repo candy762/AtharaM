@@ -331,6 +331,42 @@ async function updateStreaming() {
   }
 }
 
+// ------------------------------------------------------------------ ambient occlusion (footprints -> soft contact shadows)
+// Three stacked, blurred outlines under the building extrusions, sized by building height:
+// wide soft halo + mid falloff + tight dark contact line. Half of each line sits under the
+// building itself (hidden), so only the outer half shows as shadow on the ground.
+function addBuildingAO() {
+  const ext = map.getStyle().layers.find(l => l.type === 'fill-extrusion' && l.id.includes('building'));
+  if (!ext) return;
+  const source = ext.source, sourceLayer = ext['source-layer'];
+  const H = ['to-number', ['coalesce', ['get', 'render_height'], ['get', 'height'], 8], 8];
+  // height factor: ~1 for a house, ~3.5 for a tower (sqrt keeps skyscrapers from exploding)
+  const hf = ['min', 3.5, ['max', 1, ['sqrt', ['/', H, 10]]]];
+  const grounded = ['==', ['to-number', ['coalesce', ['get', 'render_min_height'], 0], 0], 0];
+  // [id, widthPx@z14, widthPx@z19, blurScale, opacity]
+  const passes = [
+    ['building-ao-halo',    7, 52, 1.0, 0.20],
+    ['building-ao-mid',     4, 30, 0.8, 0.28],
+    ['building-ao-contact', 2, 12, 0.6, 0.45],
+  ];
+  for (const [id, w14, w19, blurK, op] of passes) {
+    if (map.getLayer(id)) map.removeLayer(id);
+    const width = z => ['*', hf, z];
+    map.addLayer({
+      id, type: 'line', source, 'source-layer': sourceLayer, minzoom: 13, filter: grounded,
+      layout: { 'line-join': 'round' },
+      paint: {
+        'line-color': '#1b2230',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 14, width(w14), 19, width(w19)],
+        'line-blur':  ['interpolate', ['linear'], ['zoom'], 14, ['*', hf, w14 * blurK], 19, ['*', hf, w19 * blurK]],
+        // taller buildings occlude more; fade in with zoom so low zooms stay clean
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0, 15,
+          ['*', op, ['interpolate', ['linear'], H, 0, 0.6, 80, 1]]],
+      },
+    }, ext.id);
+  }
+}
+
 // ------------------------------------------------------------------ style tweaks (same as native screen)
 function tweakStyle() {
   for (const l of map.getStyle().layers) {
@@ -339,14 +375,7 @@ function tweakStyle() {
       map.setLayerZoomRange(l.id, sl?.minzoom ?? 0, 24); // buildings never switch off at street zoom
     }
   }
-  const below = map.getStyle().layers.find(l => l.type === 'fill-extrusion' && l.id.includes('building'))?.id;
-  if (below && map.getSource('openmaptiles') && !map.getLayer('building-contact-shadow')) {
-    map.addLayer({
-      id: 'building-contact-shadow', type: 'line', source: 'openmaptiles', 'source-layer': 'building',
-      paint: { 'line-color': '#000', 'line-opacity': 0.28, 'line-blur': 6,
-               'line-width': ['interpolate', ['linear'], ['zoom'], 15, 3, 19, 14] },
-    }, below);
-  }
+  addBuildingAO();
   // models go under the labels so text stays readable, but above everything else
   const firstSymbol = map.getStyle().layers.find(l => l.type === 'symbol')?.id;
   map.addLayer(modelLayer, firstSymbol);
