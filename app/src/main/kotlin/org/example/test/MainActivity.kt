@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -366,24 +367,29 @@ fun MapScreen() {
     //     read lines from the loaded vector tiles, build curved 3D geometry off the main thread, then
     //     swap it in atomically. Retries while tiles are still loading, so nothing needs a nudge to appear.
     var lastInfraKey by remember { mutableStateOf("") }
+    var infraStatus by remember { mutableStateOf("infra v3 · waiting for map") } // on-screen build stamp + diagnostics
     LaunchedEffect(styleVersion, infraTick, indoor) {
         val m = map ?: return@LaunchedEffect
         if (styleVersion == 0 || indoor) return@LaunchedEffect
         val z = m.cameraPosition.zoom
-        if (z < Infra.MIN_ZOOM) return@LaunchedEffect
+        if (z < Infra.MIN_ZOOM) { infraStatus = "infra v3 · zoom %.1f - zoom in to 15+".format(z); return@LaunchedEffect }
         val style = m.style ?: return@LaunchedEffect
+        infraStatus = "infra v3 · z%.1f · reading tiles…".format(z)
         var raw = emptyList<Infra.Raw>()
         for (attempt in 0 until 6) {
             delay(if (attempt == 0) 300L else 1200L) // cancelled automatically if the camera moves again
             raw = Infra.queryRaw(m, style)
             if (raw.isNotEmpty()) break
         }
-        if (raw.isEmpty()) return@LaunchedEffect
+        if (raw.isEmpty()) { infraStatus = "infra v3 · z%.1f · 0 lines read (tiles not loaded or no transportation layer)".format(z); return@LaunchedEffect }
         val key = "$styleVersion:${raw.size}:${raw.sumOf { it.pts.size }}:${z >= 16.0}"
         if (key == lastInfraKey) return@LaunchedEffect // same data: don't reset the source (that caused flashing)
         val fc = withContext(Dispatchers.Default) { Infra.generate(raw, z) }
-        style.getSourceAs<GeoJsonSource>(Infra.SOURCE)?.setGeoJson(fc)
+        val src = style.getSourceAs<GeoJsonSource>(Infra.SOURCE)
+        src?.setGeoJson(fc)
         lastInfraKey = key
+        val kinds = raw.groupingBy { it.kind }.eachCount().entries.joinToString(" ") { "${it.key}:${it.value}" }
+        infraStatus = "infra v3 · z%.1f · lines ${raw.size} ($kinds) · shapes ${fc.features()?.size ?: 0} · source ${if (src == null) "MISSING" else "ok"} · layer ${if (style.getLayer(Infra.LAYER) == null) "MISSING" else "ok"}".format(z)
     }
 
     // --- indoor mode: venue visibility, selected floor, hide outdoor buildings
@@ -465,6 +471,15 @@ fun MapScreen() {
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+
+        // ---- diagnostics chip (also proves which build is installed)
+        Text(
+            infraStatus,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start = 8.dp, bottom = 56.dp, end = 80.dp)
+                .background(androidx.compose.ui.graphics.Color(0xCC000000)).padding(horizontal = 6.dp, vertical = 3.dp),
+            color = androidx.compose.ui.graphics.Color.White,
+        )
 
         // ---- search bar + results
         Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
