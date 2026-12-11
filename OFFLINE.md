@@ -1,0 +1,14 @@
+# Offline setup
+
+1. **Libraries (once, needs internet):** `gradle fetchOfflineAssets`
+   (Android Studio: Gradle panel > app > Tasks > offline). Builds fail with a clear message until this is done.
+2. **Models:** bundled demo models are in `app/src/main/assets/map/models/`. Extra models can be pushed to the
+   device at `<app files dir>/offline/models/*.glb` and referenced as `/offline/models/x.glb` in the catalog.
+3. **Offline basemap:** put these in `<app files dir>/offline/` (e.g. via `adb push` or an in-app downloader):
+   - `style.json`: MapLibre style; its vector source must be
+     `pmtiles://https://appassets.androidplatform.net/offline/<area>.pmtiles`
+   - `<area>.pmtiles`: vector tile archive for your region
+   - glyphs/sprite referenced by the style, e.g. `/offline/fonts/{fontstack}/{range}.pbf`, `/offline/sprite`
+   Without these the page falls back to the online OpenFreeMap style.
+
+Model compression: Meshopt (recommended) and Draco are both decoded locally; KTX2 textures are not supported yet.

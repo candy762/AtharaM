@@ -73,7 +73,7 @@ object Indoor {
         style.getLayerAs<FillExtrusionLayer>(LAYER)
             ?.setFilter(Expression.lte(Expression.get("level"), Expression.literal(level)))
         style.layers
-            .filter { it is FillExtrusionLayer && it.id.contains("building") }
+            .filter { (it is FillExtrusionLayer && it.id.contains("building")) || it.id == "building-contact-shadow" }
             .forEach { it.setProperties(visibility(if (enabled) Property.NONE else Property.VISIBLE)) }
     }
 

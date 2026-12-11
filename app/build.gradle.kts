@@ -56,5 +56,51 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
     implementation(libs.maplibre.android)
+    implementation(libs.androidx.webkit)
     debugImplementation(libs.androidx.ui.tooling)
 }
+
+// ---------------------------------------------------------------- offline map libraries
+// The glTF map page runs entirely from assets/map/lib (no CDN at runtime). Fetch them once:
+//   gradle fetchOfflineAssets      (Android Studio: Gradle panel > app > Tasks > offline)
+val offlineLibDir = layout.projectDirectory.dir("src/main/assets/map/lib")
+val offlineLibs = mapOf(
+    "maplibre-gl@4.7.1/dist/maplibre-gl.js" to "maplibre-gl.js",
+    "maplibre-gl@4.7.1/dist/maplibre-gl.css" to "maplibre-gl.css",
+    "pmtiles@3.2.0/dist/pmtiles.js" to "pmtiles.js",
+    "three@0.160.0/build/three.module.js" to "three/build/three.module.js",
+    "three@0.160.0/examples/jsm/loaders/GLTFLoader.js" to "three/examples/jsm/loaders/GLTFLoader.js",
+    "three@0.160.0/examples/jsm/loaders/DRACOLoader.js" to "three/examples/jsm/loaders/DRACOLoader.js",
+    "three@0.160.0/examples/jsm/utils/BufferGeometryUtils.js" to "three/examples/jsm/utils/BufferGeometryUtils.js",
+    "three@0.160.0/examples/jsm/utils/SkeletonUtils.js" to "three/examples/jsm/utils/SkeletonUtils.js",
+    "three@0.160.0/examples/jsm/environments/RoomEnvironment.js" to "three/examples/jsm/environments/RoomEnvironment.js",
+    "three@0.160.0/examples/jsm/libs/meshopt_decoder.module.js" to "three/examples/jsm/libs/meshopt_decoder.module.js",
+    "three@0.160.0/examples/jsm/libs/draco/gltf/draco_decoder.js" to "three/examples/jsm/libs/draco/gltf/draco_decoder.js",
+    "three@0.160.0/examples/jsm/libs/draco/gltf/draco_decoder.wasm" to "three/examples/jsm/libs/draco/gltf/draco_decoder.wasm",
+    "three@0.160.0/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js" to "three/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js",
+)
+
+tasks.register("fetchOfflineAssets") {
+    group = "offline"
+    description = "Downloads maplibre-gl, three.js and the glTF decoders into assets/map/lib (needs internet once)."
+    doLast {
+        offlineLibs.forEach { (src, dest) ->
+            val out = offlineLibDir.file(dest).asFile
+            out.parentFile.mkdirs()
+            java.net.URI("https://cdn.jsdelivr.net/npm/$src").toURL().openStream().use { input ->
+                out.outputStream().use { input.copyTo(it) }
+            }
+            println("fetched $dest")
+        }
+    }
+}
+
+val checkOfflineAssets by tasks.registering {
+    val marker = offlineLibDir.file("three/build/three.module.js").asFile
+    doLast {
+        if (!marker.exists()) {
+            throw GradleException("Offline map libraries are missing. Run: gradle fetchOfflineAssets (once, with internet).")
+        }
+    }
+}
+tasks.configureEach { if (name == "preBuild") dependsOn(checkOfflineAssets) }

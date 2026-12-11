@@ -56,6 +56,7 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.FillExtrusionLayer
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory.*
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
@@ -123,6 +124,40 @@ private fun ensureBuildings3D(style: Style) {
     style.addLayer(layer)
 }
 
+/** Make sure no building extrusion layer switches itself off at high (street-level) zoom. */
+private fun keepExtrusionsVisible(style: Style) {
+    style.layers.filterIsInstance<FillExtrusionLayer>()
+        .filter { it.id.contains("building") }
+        .forEach { it.maxZoom = 24f }
+}
+
+private const val CONTACT_SHADOW = "building-contact-shadow"
+
+/**
+ * Cheap "ambient occlusion": a soft, blurred dark halo along building footprints at ground
+ * level, drawn beneath the building extrusions. Approximates contact shadows only; it does
+ * not shade wall corners. Works with whichever building extrusion layer the style provides.
+ */
+private fun ensureContactShadow(style: Style) {
+    if (style.getSource("openmaptiles") == null) return
+    if (style.getLayer(CONTACT_SHADOW) != null) return
+    val below = style.layers.firstOrNull { it is FillExtrusionLayer && it.id.contains("building") }?.id ?: return
+    style.addLayerBelow(
+        LineLayer(CONTACT_SHADOW, "openmaptiles").withSourceLayer("building").withProperties(
+            lineColor(AColor.BLACK),
+            lineOpacity(0.28f),
+            lineBlur(6f),
+            lineWidth(
+                Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(15, 3f), Expression.stop(19, 14f),
+                )
+            ),
+        ),
+        below,
+    )
+}
+
 private fun addPinsLayer(style: Style) {
     style.addSource(GeoJsonSource(PINS_SOURCE, FeatureCollection.fromFeatures(emptyList<Feature>())))
     style.addLayer(
@@ -147,7 +182,7 @@ private fun square(lat: Double, lon: Double, halfM: Double): Polygon {
 
 /** Each pin = a pole + a head, extruded upward from the ground. Sizes scale with zoom so pins stay visible. */
 private fun List<Pin>.toCollection(zoom: Double): FeatureCollection {
-    val s = 2.0.pow(16.0 - zoom.coerceIn(1.0, 20.0)).coerceAtLeast(0.25)
+    val s = 2.0.pow(16.0 - zoom.coerceIn(1.0, 20.0)).coerceAtLeast(0.5) // never shrink below a clearly visible street-level size
     fun part(p: Pin, half: Double, base: Double, top: Double, color: String) =
         Feature.fromGeometry(square(p.lat, p.lon, half * s)).also {
             it.addNumberProperty("id", p.id)
@@ -211,6 +246,7 @@ fun MapScreen() {
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleVersion by remember { mutableIntStateOf(0) }   // bumps each time a style finishes loading
     var zoom by remember { mutableDoubleStateOf(3.0) }
+    var zoomKey by remember { mutableIntStateOf(12) } // zoom in quarter steps; pins rescale smoothly while zooming
     var hasLocation by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED)
@@ -219,6 +255,7 @@ fun MapScreen() {
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }
 
+    var showModels by remember { mutableStateOf(false) }
     var indoor by remember { mutableStateOf(false) }
     var level by remember { mutableIntStateOf(0) }
     var venue by remember { mutableStateOf<IndoorVenue?>(null) }
@@ -264,12 +301,18 @@ fun MapScreen() {
             m.uiSettings.isCompassEnabled = true
             m.uiSettings.isAttributionEnabled = true
             m.setMinZoomPreference(1.0)
+            m.setMaxZoomPreference(20.0) // beyond this, tilted extrusions start clipping against the camera
             // start from the last viewed place (or a tilted world view the very first time)
             m.cameraPosition = loadCamera(context) ?: CameraPosition.Builder().zoom(3.0).tilt(TILT_3D).build()
             m.uiSettings.isTiltGesturesEnabled = true
             m.uiSettings.isRotateGesturesEnabled = true // free rotation by gesture
+            m.addOnCameraMoveListener {
+                val k = (m.cameraPosition.zoom * 4).roundToInt()
+                if (k != zoomKey) zoomKey = k // state only changes per quarter zoom step, not every frame
+            }
             m.addOnCameraIdleListener {
                 zoom = m.cameraPosition.zoom
+                zoomKey = (zoom * 4).roundToInt()
                 saveCamera(context, m.cameraPosition)
             }
             m.addOnMapClickListener { latLng ->
@@ -290,6 +333,8 @@ fun MapScreen() {
         val m = map ?: return@LaunchedEffect
         m.setStyle(Style.Builder().fromUri(LIBERTY_STYLE)) { style ->
             ensureBuildings3D(style)
+            keepExtrusionsVisible(style)
+            ensureContactShadow(style)
             Indoor.addLayers(style)
             addPinsLayer(style)
             styleVersion++
@@ -300,9 +345,8 @@ fun MapScreen() {
     LaunchedEffect(pins.toList()) { savePins(context, pins.toList()) }
 
     // --- push pins into the style whenever they (or the style) change
-    val zoomKey = (zoom * 2).roundToInt()
     LaunchedEffect(styleVersion, pins.toList(), zoomKey) {
-        map?.getStyle { it.getSourceAs<GeoJsonSource>(PINS_SOURCE)?.setGeoJson(pins.toList().toCollection(zoom)) }
+        map?.getStyle { it.getSourceAs<GeoJsonSource>(PINS_SOURCE)?.setGeoJson(pins.toList().toCollection(zoomKey / 4.0)) }
     }
 
     // --- indoor mode: venue visibility, selected floor, hide outdoor buildings
@@ -458,6 +502,7 @@ fun MapScreen() {
                     flyTo(v.origin.latitude, v.origin.longitude, 19.0)
                 }
             }) { Text(if (indoor) "Out" else "In") }
+            SmallFloatingActionButton(onClick = { showModels = true }) { Text("GLB") }
         }
 
         // ---- floor selector (indoor mode only)
@@ -489,6 +534,14 @@ fun MapScreen() {
                     }
                 }
             }
+        }
+
+        // ---- glTF model map (WebView: MapLibre GL JS + three.js), drawn over everything
+        if (showModels) {
+            ModelMapScreen(hasLocation = hasLocation, onClose = {
+                loadCamera(context)?.let { map?.moveCamera(CameraUpdateFactory.newCameraPosition(it)) }
+                showModels = false
+            })
         }
     }
 }
