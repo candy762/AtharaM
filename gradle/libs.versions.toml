@@ -13,6 +13,7 @@ composeBom = "2025.02.00"
 lifecycleRuntimeKtx = "2.8.7"
 maplibre = "13.6.1"
 webkit = "1.11.0"
+mapbox = "11.29.0"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -25,6 +26,7 @@ androidx-ui-graphics = { module = "androidx.compose.ui:ui-graphics" }
 androidx-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 androidx-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 maplibre-android = { module = "org.maplibre.gl:android-sdk", version.ref = "maplibre" }
+mapbox-maps = { module = "com.mapbox.maps:android", version.ref = "mapbox" }
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 androidx-material3 = { module = "androidx.compose.material3:material3" }
 

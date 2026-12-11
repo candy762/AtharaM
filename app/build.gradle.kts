@@ -39,6 +39,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+
+    // MapLibre Native (the old screen) and Mapbox both bundle the C++ runtime
+    packaging {
+        jniLibs {
+            pickFirsts += "**/libc++_shared.so"
+        }
+    }
 }
 
 kotlin {
@@ -58,6 +65,7 @@ dependencies {
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
     implementation(libs.maplibre.android)
+    implementation(libs.mapbox.maps)
     implementation(libs.androidx.webkit)
     debugImplementation(libs.androidx.ui.tooling)
 }
