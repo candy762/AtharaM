@@ -1,3 +1,5 @@
+import java.net.URI
+
 /*
  * App module. Uses Jetpack Compose for UI.
  *
@@ -83,11 +85,13 @@ val offlineLibs = mapOf(
 tasks.register("fetchOfflineAssets") {
     group = "offline"
     description = "Downloads maplibre-gl, three.js and the glTF decoders into assets/map/lib (needs internet once)."
+    val libs = offlineLibs
+    val dir = offlineLibDir.asFile
     doLast {
-        offlineLibs.forEach { (src, dest) ->
-            val out = offlineLibDir.file(dest).asFile
+        libs.forEach { (src, dest) ->
+            val out = File(dir, dest)
             out.parentFile.mkdirs()
-            java.net.URI("https://cdn.jsdelivr.net/npm/$src").toURL().openStream().use { input ->
+            URI("https://cdn.jsdelivr.net/npm/$src").toURL().openStream().use { input ->
                 out.outputStream().use { input.copyTo(it) }
             }
             println("fetched $dest")
