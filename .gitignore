@@ -1,0 +1,16 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+app/src/main/assets/map/lib/
+# Unity
+unity/Library/
+unity/Temp/
+unity/Obj/
+unity/Logs/
+unity/UserSettings/
+unity/Builds/
+# Exported Unity library (regenerate from ./unity)
+unityLibrary/
+unityExport/

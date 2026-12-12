@@ -15,10 +15,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // Mapbox Maps SDK v11 (no download token needed; only the public access token at runtime)
-        maven { url = uri("https://api.mapbox.com/downloads/v2/releases/maven") }
     }
 }
 
 rootProject.name = "test"
 include("app")
+
+// Unity as a Library: export from Unity into ./unityLibrary (see docs/UNITY_INTEGRATION.md). Absent = app builds without Unity.
+if (file("unityLibrary").exists()) include(":unityLibrary")
