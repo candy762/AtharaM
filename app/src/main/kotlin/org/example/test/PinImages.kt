@@ -32,6 +32,8 @@ object PinCats {
         "entrance_main" to "#2F9E44", "entrance_service" to "#F59F00", "entrance_emergency" to "#E03131",
         "entrance_exit" to "#868E96", "entrance_yes" to "#1971C2", "entrance_parking" to "#364FC7",
         "drop" to "#E53935",
+        // Philippine public-transport terminals (colours match the lot shading, see Transit.Type)
+        "jeepney" to "#F59F00", "tricycle" to "#12B886", "uv" to "#7950F2", "terminal" to "#E64980",
     )
     fun glyph(cat: String) = when {
         cat.startsWith("entrance") -> "entrance"
@@ -189,6 +191,30 @@ object PinImages {
                 c.drawRoundRect(RectF(-1f, -13f, 13f, 13f), 2f, 2f, thin)
                 c.drawLine(-15f, 0f, 3f, 0f, s)
                 c.drawPath(Path().apply { moveTo(-3f, -6f); lineTo(3f, 0f); lineTo(-3f, 6f) }, s)
+            }
+            "jeepney" -> { // long jeepney body, window strip, two wheels
+                c.drawRoundRect(-15f, -9f, 15f, 6f, 4f, 4f, f)
+                val w = paint(bg)
+                c.drawRect(-11f, -5.5f, -4.5f, 0f, w); c.drawRect(-2.5f, -5.5f, 4f, 0f, w); c.drawRect(6f, -5.5f, 12f, 0f, w)
+                c.drawCircle(-8f, 9f, 3.6f, f); c.drawCircle(8f, 9f, 3.6f, f)
+            }
+            "uv" -> { // van with a sloped nose
+                c.drawPath(Path().apply { moveTo(-14f, 6f); lineTo(-14f, -9f); lineTo(5f, -9f); lineTo(14f, -1f); lineTo(14f, 6f); close() }, f)
+                val w = paint(bg)
+                c.drawRect(-10f, -6f, -3f, -1f, w); c.drawRect(-1f, -6f, 4.5f, -1f, w)
+                c.drawCircle(-7f, 9f, 3.6f, f); c.drawCircle(8f, 9f, 3.6f, f)
+            }
+            "tricycle" -> { // motorbike with a sidecar
+                c.drawCircle(-11f, 8f, 4f, thin); c.drawCircle(0f, 8f, 4f, thin)
+                c.drawLine(-11f, 8f, -7f, -4f, thin); c.drawLine(-7f, -4f, -11f, -7f, thin)
+                c.drawLine(-7f, -4f, 0f, 8f, thin)
+                c.drawRoundRect(3f, -5f, 15f, 5f, 3f, 3f, f)
+                c.drawCircle(11f, 8f, 3.2f, f)
+            }
+            "terminal" -> { // bus front: reads as "terminal"
+                c.drawRoundRect(-12f, -12f, 12f, 9f, 4f, 4f, f)
+                c.drawRect(-8f, -8f, 8f, -1f, paint(bg))
+                c.drawCircle(-7f, 12f, 3f, f); c.drawCircle(7f, 12f, 3f, f)
             }
             "drop" -> { c.drawCircle(0f, 0f, 7f, f) }
             else -> { c.drawCircle(0f, 0f, 6f, f) }

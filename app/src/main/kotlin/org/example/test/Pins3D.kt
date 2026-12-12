@@ -144,6 +144,7 @@ object Detail {
     private var epIdx = 0
     private var poiPins: List<PinSpec> = emptyList()
     private var userPins: List<PinSpec> = emptyList()
+    private var transitPins: List<PinSpec> = emptyList()
     private val osmPins = LinkedHashMap<String, PinSpec>()
     private val osmFlat = LinkedHashMap<String, Feature>()
     private val tileState = HashMap<String, Long>() // key -> 0 = done, else time of last failure
@@ -203,6 +204,11 @@ object Detail {
         userPins = pins.map { PinSpec("drop:${it.id}", it.lat, it.lon, "drop", it.title, 1.15f, 0f) }
     }
 
+    /** Jeepney / tricycle / UV / terminal pins (see Transit). Pid is "transit:<osm id>"; prio 5 = never thinned out for POIs. */
+    fun setTransitPins(list: List<Transit.Terminal>) {
+        transitPins = list.map { PinSpec("transit:${it.id}", it.lat, it.lon, it.type.cat, it.name, 1.15f, 5f) }
+    }
+
     // ---------------------------------------------------------------- refresh loop
     /** Cheap to call often: runs at most one refresh at a time and re-runs once if asked again meanwhile. */
     fun request(scope: CoroutineScope, map: MapLibreMap, zoom: Double) {
@@ -254,6 +260,7 @@ object Detail {
         }
         val all = ArrayList<PinSpec>(poiPins)
         all.addAll(userPins)
+        all.addAll(transitPins)
         if (zoom >= 18.0) all.addAll(osmPins.values) // entrances / parking points only when close
         val key = "${all.size}:${all.sumOf { (it.key + it.name).hashCode().toLong() }}"
         if (pushedStyle !== style || key != pushedPinsKey) {

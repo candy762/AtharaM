@@ -6,6 +6,4 @@
 
 plugins {
     alias(libs.plugins.android.application) apply false
-    // Puts Kotlin 2.4.x on the build classpath (Haze 2.x is compiled with it).
-    alias(libs.plugins.kotlin.compose) apply false
 }

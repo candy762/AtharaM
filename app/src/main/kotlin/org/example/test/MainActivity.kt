@@ -2,10 +2,7 @@ package org.example.test
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.speech.RecognizerIntent
 import android.graphics.Color as AColor
 import android.content.Context
 import android.location.Location
@@ -42,8 +39,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import org.example.test.ui.theme.TestTheme
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,7 +53,6 @@ import org.maplibre.android.location.engine.LocationEngineResult
 import org.maplibre.android.location.modes.CameraMode
 import org.maplibre.android.location.modes.RenderMode
 import org.maplibre.android.maps.MapLibreMap
-import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
@@ -306,12 +300,7 @@ fun MapScreen() {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
 
-    // textureMode: render into a TextureView so Haze can sample the map for the frosted-glass blur.
-    val mapView = remember {
-        MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true))
-            .apply { layoutParams = ViewGroup.LayoutParams(-1, -1) }
-    }
-    val hazeState = remember { HazeState() }
+    val mapView = remember { MapView(context).apply { layoutParams = ViewGroup.LayoutParams(-1, -1) } }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleVersion by remember { mutableIntStateOf(0) }   // bumps each time a style finishes loading
     var zoom by remember { mutableDoubleStateOf(3.0) }
@@ -324,6 +313,8 @@ fun MapScreen() {
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }
+    val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
+    val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
 
     var showModels by remember { mutableStateOf(false) }
     var indoor by remember { mutableStateOf(false) }
@@ -370,7 +361,6 @@ fun MapScreen() {
             map = m
             m.uiSettings.isCompassEnabled = false // compass button removed
             hideCompassView(mapView) // isCompassEnabled=false alone can leave the view visible
-            m.uiSettings.isLogoEnabled = false // hide the MapLibre logo (attribution (i) button stays)
             m.uiSettings.isAttributionEnabled = true
             m.setMinZoomPreference(1.0)
             m.setMaxZoomPreference(20.0) // beyond this, tilted extrusions start clipping against the camera
@@ -393,6 +383,11 @@ fun MapScreen() {
                 val hit = if (st == null) null else m.queryRenderedFeatures(pt, *PinAnim.tapLayers(st))
                     .firstOrNull { PinAnim.normalize(it) != null }
                 PinAnim.onTap(scope, m, hit)
+                // a terminal pin: show where its vehicles go; anything else (or empty map) clears the route
+                val pid = hit?.let { PinAnim.normalize(it) }?.getStringProperty("pid")
+                if (pid != null && pid.startsWith("transit:"))
+                    Transit.select(scope, m, transitUi, pid.removePrefix("transit:"), cardPadPx)
+                else if (transitUi.terminal != null) Transit.clear(m, transitUi)
                 hit != null
             }
             m.addOnMapLongClickListener { latLng ->
@@ -415,6 +410,7 @@ fun MapScreen() {
             addPinsLayer(style)
             Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
             ensureBuildingGround(style) // gray underlay beneath the extrusions (hides roof glitches)
+            Transit.addLayers(style) // shaded terminal lots + route lines / tricycle zones
             styleVersion++
         }
     }
@@ -458,6 +454,17 @@ fun MapScreen() {
     LaunchedEffect(styleVersion, infraTick, indoor) {
         val m = map ?: return@LaunchedEffect
         if (styleVersion == 0 || indoor) return@LaunchedEffect
+        Detail.request(scope, m, m.cameraPosition.zoom)
+    }
+
+    // --- transit terminals (jeepney / tricycle / UV): shaded lots + pins, refreshed when the camera settles
+    LaunchedEffect(styleVersion, infraTick, indoor) {
+        val m = map ?: return@LaunchedEffect
+        if (styleVersion == 0 || indoor) return@LaunchedEffect
+        val style = m.style ?: return@LaunchedEffect
+        val changed = Transit.refresh(m)
+        Transit.pushLots(style) // also re-fills the lots after a style reload
+        if (changed) Detail.setTransitPins(Transit.all())
         Detail.request(scope, m, m.cameraPosition.zoom)
     }
 
@@ -538,43 +545,43 @@ fun MapScreen() {
         }
     }
 
-    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
-            query = it; runSearch()
-        }
-    }
-
     Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize().hazeSource(hazeState))
+        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
 
-        // ---- frosted-glass search bar + results
+        // ---- search bar + results
         Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
-            FrostedSearchBar(
-                hazeState = hazeState,
-                query = query, onQueryChange = { query = it },
-                searching = searching,
-                onSearch = { runSearch() },
-                onClear = { query = ""; hits = emptyList(); searchError = null },
-                onMic = {
-                    try {
-                        voiceLauncher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        })
-                    } catch (_: ActivityNotFoundException) {
-                        searchError = "Voice search isn't available on this device"
-                    }
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Search places…") },
+                trailingIcon = {
+                    if (searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else if (query.isNotEmpty()) TextButton({ query = ""; hits = emptyList(); searchError = null }) { Text("Clear") }
                 },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                ),
             )
             if (hits.isNotEmpty() || searchError != null) {
-                FrostedResultsCard(
-                    hazeState = hazeState,
-                    error = searchError, hits = hits,
-                    modifier = Modifier.padding(top = 8.dp),
-                    onPick = { h ->
-                        addPin(h.name.substringBefore(","), h.lat, h.lon)
-                        flyTo(h.lat, h.lon); hits = emptyList()
-                    },
-                )
+                Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    searchError?.let { Text(it, Modifier.padding(12.dp)) }
+                    hits.forEach { h ->
+                        Text(
+                            h.name, maxLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    addPin(h.name.substringBefore(","), h.lat, h.lon)
+                                    flyTo(h.lat, h.lon); hits = emptyList()
+                                }
+                                .padding(12.dp),
+                        )
+                        HorizontalDivider()
+                    }
+                }
             }
         }
 
@@ -633,8 +640,20 @@ fun MapScreen() {
             }
         }
 
+        // ---- transit terminal card (route chips, tricycle zone note)
+        if (transitUi.terminal != null) {
+            TransitCard(
+                ui = transitUi,
+                onFocus = { key -> map?.let { Transit.focus(it, transitUi, key) } },
+                onZoom = { map?.let { Transit.zoomToRoutes(it, transitUi, cardPadPx) } },
+                onRetry = { transitUi.terminal?.let { t -> map?.let { Transit.select(scope, it, transitUi, t.id, cardPadPx) } } },
+                onClose = { map?.let { m -> Transit.clear(m, transitUi); PinAnim.onTap(scope, m, null) } },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
+            )
+        }
+
         // ---- marker popup
-        selected?.let { pin ->
+        if (transitUi.terminal == null) selected?.let { pin ->
             Card(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(pin.title, style = MaterialTheme.typography.titleMedium)
