@@ -15,7 +15,7 @@ import org.maplibre.android.style.layers.SymbolLayer
  *  - light cyan: rivers, creeks and water bodies
  *  - mint / pale sage: parks, green spaces, vegetation
  *  - cool off-white / very light gray: urban background and land blocks
- * Buildings keep their own style (solid #546E7A, see MainActivity).
+ * Buildings keep their own style (solid light gray #D3D8DE, see MainActivity).
  */
 object MapPalette {
     private val BACKGROUND = Color.parseColor("#F4F6F8")  // cool off-white

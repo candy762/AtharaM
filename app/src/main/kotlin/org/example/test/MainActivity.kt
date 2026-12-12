@@ -133,16 +133,52 @@ private fun keepExtrusionsVisible(style: Style) {
         .forEach { it.maxZoom = 24f }
 }
 
-/** Buildings are solid, opaque medium-dark gray (#546E7A), keeping their real 3D height. */
+/**
+ * Buildings are solid, opaque light gray (#D3D8DE). Zoomed out (before the 3D blocks appear) they are
+ * flat filled squares from the style's own 2D building layer; zoomed in they are 3D blocks with real height.
+ */
 private fun solidBuildings(style: Style) {
+    style.layers.filterIsInstance<org.maplibre.android.style.layers.FillLayer>()
+        .filter { it.id.contains("building") && it.id != BUILDING_GROUND }
+        .forEach {
+            it.maxZoom = 24f // the 2D footprint no longer fades away at the zoom where the 3D blocks start
+            it.setProperties(
+                fillColor(AColor.parseColor("#D3D8DE")),
+                fillOutlineColor(AColor.parseColor("#D3D8DE")), // no light outline: a plain filled square
+                fillOpacity(1f),
+            )
+        }
     style.layers.filterIsInstance<FillExtrusionLayer>()
         .filter { it.id.contains("building") }
         .forEach {
             it.setProperties(
-                fillExtrusionColor(AColor.parseColor("#546E7A")),
+                fillExtrusionColor(AColor.parseColor("#D3D8DE")),
                 fillExtrusionOpacity(1f),
             )
         }
+}
+
+private const val BUILDING_GROUND = "building-ground-fill"
+
+/**
+ * Safety net for roof glitches: a flat, opaque gray fill of every building footprint on the ground,
+ * right beneath the extrusions. If a roof triangle fails to draw (bad polygon, coplanar parts), the viewer
+ * sees gray instead of the white / park colour showing through. Same colour as the walls, so a healthy
+ * roof is unaffected.
+ */
+private fun ensureBuildingGround(style: Style) {
+    if (style.getSource("openmaptiles") == null) return
+    if (style.getLayer(BUILDING_GROUND) != null) return
+    val ext = style.layers.firstOrNull { it is FillExtrusionLayer && it.id.contains("building") } as? FillExtrusionLayer ?: return
+    val fill = org.maplibre.android.style.layers.FillLayer(BUILDING_GROUND, "openmaptiles").withSourceLayer("building")
+    fill.minZoom = 14f // only where the 3D blocks are; the 2D layer above covers lower zooms
+    fill.setProperties(
+        fillColor(AColor.parseColor("#B9C1C9")), // a bit darker than the roofs so it reads as shade, not as a hole
+        fillOpacity(1f),
+        fillAntialias(false),
+    )
+    runCatching { ext.filter?.let { fill.setFilter(it) } }
+    style.addLayerBelow(fill, ext.id)
 }
 
 private const val CONTACT_SHADOW = "building-contact-shadow"
@@ -357,6 +393,7 @@ fun MapScreen() {
             Infra.addLayer(style) // real bridges / tunnels / stairs + curved props
             addPinsLayer(style)
             Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
+            ensureBuildingGround(style) // gray underlay beneath the extrusions (hides roof glitches)
             styleVersion++
         }
     }
