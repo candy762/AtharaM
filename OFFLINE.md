@@ -20,8 +20,15 @@ even when an offline basemap is installed; offline it simply shows "OSM detail u
 Tune `DETAIL` in `assets/map/index.html` (min zoom, mirrors, concurrency, cache size). With no saved camera the
 page opens at the user's location at zoom 17 (needs location permission); otherwise it restores the last camera.
 
-## 3D pins on the native screen (Pins3D.kt)
-Basemap POIs, entrances and parking points are drawn as upright 3D pins on the native map; footprints, paths and
-parking areas are drawn flat (zoom 16+), all from live Overpass data (internet needed for the OSM part; POI pins
-come from the basemap tiles). Native MapLibre cannot render glTF, so the pin is a stack of extruded discs that
-follows the outline measured from the supplied pin image. Tune sizes/colours in `Detail` / `Pin3D`.
+## Pins on the native screen (Pins3D.kt, PinImages.kt)
+Basemap POIs (from zoom 15), OSM entrances/parking points (zoom 16+) and dropped pins are drawn as image pins:
+a light teardrop with shading, a coloured centre disc carrying a white category glyph, and a label in the same
+colour. Images are drawn at runtime (no assets) and always face the camera; native MapLibre can't tilt textured
+3D models. Footprints, paths and parking areas are flat layers from live Overpass data (internet needed).
+`Pin3D` (stacked-disc pins) is no longer used by the map.
+
+## Pin select animation (PinAnim.kt)
+Tapping a pin tilts it in 3D (perspective lean, hinged at the tip, small spring + lift); tap it again or the empty
+map to tilt it back. Frames are pre-rendered per selection and swapped on an overlay layer. Taps do nothing else.
+Tune `TILT_X`, `TILT_Y`, `LIFT`, `FRAMES`, `FRAME_MS` in PinAnim.kt.
+While selected, the pin keeps a gentle idle sway (`SWAY_*` in PinAnim.kt), about 14 frames/s on one overlay feature.

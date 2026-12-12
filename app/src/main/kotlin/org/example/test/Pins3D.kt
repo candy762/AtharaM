@@ -59,9 +59,9 @@ object Pin3D {
         0.021, 0.151, 0.255, 0.359, 0.448, 0.536, 0.615, 0.688, 0.755, 0.812, 0.865, 0.911,
         0.948, 0.974, 0.990, 1.000, 0.995, 0.979, 0.953, 0.911, 0.854, 0.781, 0.677,
     )
-    private const val BODY_COLOR = "#ECEFF1" // light pin body; only the ring around the centre changes colour
-    private const val RING_RADIUS = 0.66     // coloured frame (body top radius is ~0.68 R)
-    private const val CENTER_RADIUS = 0.40   // white centre (the hole in the image is ~0.56 R)
+    private const val BODY_COLOR = "#E3E8EC" // light pin body; only the ring around the centre changes colour
+    private const val RING_RADIUS = 0.68     // coloured frame (body top radius is ~0.68 R)
+    private const val CENTER_RADIUS = 0.34   // white centre (the hole in the image is ~0.56 R)
     private const val LAYER_H = 0.10
     private const val SIDES = 14
 
@@ -127,8 +127,6 @@ object Detail {
     private const val TILE_Z = 16
     private const val MAX_FEATURES = 30_000
     private const val RETRY_MS = 20_000L
-    private const val POI_PIN_R = 22.0        // head radius in metres at zoom 16 (scaled with zoom: constant size on screen)
-    private const val ENTRANCE_PIN_R = 12.0
     private const val MAX_POI_PINS = 140
     private val ENDPOINTS = listOf(
         "https://overpass-api.de/api/interpreter",
@@ -136,7 +134,8 @@ object Detail {
         "https://overpass.kumi.systems/api/interpreter",
     )
 
-    private data class PinSpec(val key: String, val lat: Double, val lon: Double, val color: String, val r: Double)
+    private data class PinSpec(val key: String, val lat: Double, val lon: Double, val cat: String,
+                               val name: String = "", val scale: Float = 1f)
 
     // ---- state (touched on the main thread only)
     private var job: Job? = null
@@ -155,16 +154,10 @@ object Detail {
 
     // ---------------------------------------------------------------- style
     fun addLayers(style: Style) {
-        // 1. the basemap's flat POI icons fade out once the 3D pins take over (names stay)
+        // 1. the basemap's flat POI symbols (icon + name) hand over to the image pins from zoom 15
+        val fade = Expression.interpolate(Expression.linear(), Expression.zoom(), Expression.stop(14.9, 1f), Expression.stop(15.0, 0f))
         style.layers.filterIsInstance<SymbolLayer>().filter { it.sourceLayer == "poi" }.forEach {
-            it.setProperties(
-                iconOpacity(
-                    Expression.interpolate(
-                        Expression.linear(), Expression.zoom(),
-                        Expression.stop(14.9, 1f), Expression.stop(15.0, 0f),
-                    )
-                )
-            )
+            it.setProperties(iconOpacity(fade), textOpacity(fade))
         }
 
         // 2. flat detail layers, under the building extrusions
@@ -202,14 +195,15 @@ object Detail {
             lineDasharray(arrayOf(0.6f, 0.6f))).also {
             it.setFilter(Expression.all(kind("path"), isSteps)) })
 
-        // 3. 3D pins on top of everything
-        Pin3D.addLayer(style)
+        // 3. image pins (shaded 3D look, category glyph) on top of everything
+        PinSymbols.add(style)
+        PinAnim.add(style)                 // tilt-on-select overlay for the image pins
         pushedStyle = null // force data to be pushed into the (new) sources on the next refresh
     }
 
     /** Pins the user dropped (long-press). Drawn with the same 3D style, red frame; ids are "drop:<id>". */
     fun setUserPins(pins: List<Pin>) {
-        userPins = pins.map { PinSpec("drop:${it.id}", it.lat, it.lon, "#E53935", POI_PIN_R * 1.25) }
+        userPins = pins.map { PinSpec("drop:${it.id}", it.lat, it.lon, "drop", it.title, 1.15f) }
     }
 
     // ---------------------------------------------------------------- refresh loop
@@ -261,36 +255,41 @@ object Detail {
                 ?.setGeoJson(FeatureCollection.fromFeatures(osmFlat.values.toList()))
             pushedDetailVersion = detailVersion
         }
-        val s = 2.0.pow(16.0 - zoom.coerceIn(1.0, 20.0)).coerceAtLeast(0.2) // constant on-screen size
         val all = ArrayList<PinSpec>(poiPins)
         all.addAll(userPins)
         if (zoom >= MIN_ZOOM_OSM) all.addAll(osmPins.values)
-        val key = "${(zoom * 4).toInt()}:${all.size}:${all.sumOf { it.key.hashCode().toLong() }}"
+        val key = "${all.size}:${all.sumOf { (it.key + it.name).hashCode().toLong() }}"
         if (pushedStyle !== style || key != pushedPinsKey) {
-            val out = ArrayList<Feature>(all.size * 24)
-            for (p in all) Pin3D.add(out, p.lat, p.lon, p.r * s, p.color, p.key)
-            style.getSourceAs<GeoJsonSource>(Pin3D.SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(out))
+            val out = ArrayList<Feature>(all.size)
+            for (p in all) out.add(Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).also {
+                it.addStringProperty("cat", p.cat)
+                it.addStringProperty("name", p.name)
+                it.addStringProperty("color", PinCats.COLOR[p.cat] ?: "#78909C")
+                it.addStringProperty("pid", p.key)
+                it.addNumberProperty("sc", p.scale)
+            })
+            style.getSourceAs<GeoJsonSource>(PinSymbols.SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(out))
             pushedPinsKey = key
         }
         pushedStyle = style
     }
 
     // ---------------------------------------------------------------- basemap POIs -> pins
-    private fun poiColor(cls: String, sub: String): String {
+    private fun poiCat(cls: String, sub: String): String {
         val k = "$cls $sub"
         fun has(vararg w: String) = w.any { k.contains(it) }
         return when {
-            has("parking") -> "#1E88E5"
-            has("restaurant", "fast_food", "cafe", "food", "bakery", "ice_cream") -> "#F57C00"
-            has("bar", "pub", "beer", "alcohol", "nightclub", "cocktail") -> "#D81B60"
-            has("shop", "grocery", "mall", "store", "market", "clothing", "jewel", "florist", "books") -> "#5C6BC0"
-            has("park", "playground", "garden", "pitch", "sport", "stadium", "swim", "golf", "fitness") -> "#43A047"
-            has("hospital", "pharmacy", "doctor", "dentist", "clinic", "veterin") -> "#E53935"
-            has("bus", "rail", "subway", "tram", "ferry", "station", "airport", "aerialway") -> "#00897B"
-            has("lodging", "hotel", "hostel", "motel") -> "#8E24AA"
-            has("school", "college", "university", "library", "kindergarten") -> "#FB8C00"
-            has("bank", "atm", "post", "townhall", "police", "fire", "court", "government") -> "#546E7A"
-            else -> "#78909C"
+            has("parking") -> "parking"
+            has("lodging", "hotel", "hostel", "motel", "guest_house") -> "lodging"
+            has("restaurant", "fast_food", "cafe", "food", "bakery", "ice_cream") -> "food"
+            has("bar", "pub", "beer", "alcohol", "nightclub", "cocktail") -> "bar"
+            has("shop", "grocery", "mall", "store", "market", "clothing", "jewel", "florist", "books") -> "shop"
+            has("park", "playground", "garden", "pitch", "sport", "stadium", "swim", "golf", "fitness") -> "park"
+            has("hospital", "pharmacy", "doctor", "dentist", "clinic", "veterin") -> "health"
+            has("bus", "rail", "subway", "tram", "ferry", "station", "airport", "aerialway") -> "transit"
+            has("school", "college", "university", "library", "kindergarten") -> "school"
+            has("bank", "atm", "post", "townhall", "police", "fire", "court", "government") -> "civic"
+            else -> "other"
         }
     }
 
@@ -315,7 +314,7 @@ object Detail {
             val key = "poi:%.5f:%.5f:%s".format(lat, lon, name)
             if (!seen.add(key)) continue // the same POI comes back once per tile that contains it
             val d = (lat - c.latitude) * (lat - c.latitude) + (lon - c.longitude) * (lon - c.longitude)
-            out.add(Pair(d, PinSpec(key, lat, lon, poiColor(cls, sub), POI_PIN_R)))
+            out.add(Pair(d, PinSpec(key, lat, lon, poiCat(cls, sub), name)))
         }
         return out.sortedBy { it.first }.take(MAX_POI_PINS).map { it.second }
     }
@@ -383,11 +382,11 @@ object Detail {
                 val ent = tags.optString("entrance", "")
                 when {
                     ent.isNotEmpty() || tags.optString("barrier") == "entrance" ->
-                        pins.add(PinSpec(id, lat, lon, entranceColor(ent.ifEmpty { "yes" }), ENTRANCE_PIN_R))
+                        pins.add(PinSpec(id, lat, lon, entranceCat(ent.ifEmpty { "yes" }), "", 0.7f))
                     tags.optString("amenity") == "parking_entrance" ->
-                        pins.add(PinSpec(id, lat, lon, entranceColor("parking"), ENTRANCE_PIN_R))
+                        pins.add(PinSpec(id, lat, lon, "entrance_parking", "", 0.7f))
                     tags.optString("amenity") == "parking" ->
-                        pins.add(PinSpec(id, lat, lon, "#4C6EF5", ENTRANCE_PIN_R))
+                        pins.add(PinSpec(id, lat, lon, "parking", tags.optString("name", ""), 0.8f))
                 }
                 continue
             }
@@ -427,14 +426,8 @@ object Detail {
         return Parsed(flat, pins)
     }
 
-    private fun entranceColor(v: String) = when (v) {
-        "main" -> "#2F9E44"
-        "service" -> "#F59F00"
-        "emergency" -> "#E03131"
-        "exit" -> "#868E96"
-        "parking" -> "#364FC7"
-        else -> "#1971C2"
-    }
+    private fun entranceCat(v: String) =
+        if (v == "main" || v == "service" || v == "emergency" || v == "exit") "entrance_$v" else "entrance_yes"
 
     private fun ring(g: JSONArray): List<Point> =
         (0 until g.length()).map { val p = g.getJSONObject(it); Point.fromLngLat(p.getDouble("lon"), p.getDouble("lat")) }

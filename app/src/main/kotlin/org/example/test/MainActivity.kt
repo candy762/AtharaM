@@ -328,10 +328,10 @@ fun MapScreen() {
             }
             m.addOnMapClickListener { latLng ->
                 val pt = m.projection.toScreenLocation(latLng)
-                val pid = m.queryRenderedFeatures(pt, Pin3D.LAYER).firstNotNullOfOrNull { it.getStringProperty("pid") }
-                val id = if (pid != null && pid.startsWith("drop:")) pid.removePrefix("drop:").toLongOrNull() else null
-                selected = pins.firstOrNull { it.id == id }
-                selected != null
+                // tap a pin: it tilts in 3D (tap it again, or the empty map, to tilt it back). Nothing else for now.
+                val hit = m.queryRenderedFeatures(pt, *PinAnim.TAP_LAYERS).firstOrNull { it.getStringProperty("pid") != null }
+                PinAnim.onTap(scope, m, hit)
+                hit != null
             }
             m.addOnMapLongClickListener { latLng ->
                 addPin("Dropped pin", latLng.latitude, latLng.longitude); true
