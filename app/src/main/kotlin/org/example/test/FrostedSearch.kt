@@ -35,7 +35,7 @@ import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.glass.GlassStyle
-import dev.chrisbanes.haze.hazeGlass
+import dev.chrisbanes.haze.glass.hazeGlass
 
 // The map is light (see MapPalette), so the glass uses a white tint with dark content.
 private val GlassInk = Color(0xFF1B2A3A)

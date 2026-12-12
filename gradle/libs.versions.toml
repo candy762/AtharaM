@@ -30,6 +30,7 @@ maplibre-android = { module = "org.maplibre.gl:android-sdk", version.ref = "mapl
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
 haze-glass = { module = "dev.chrisbanes.haze:haze-glass", version.ref = "haze" }
+androidx-material-icons-core = { module = "androidx.compose.material:material-icons-core" }
 androidx-material3 = { module = "androidx.compose.material3:material3" }
 
 [plugins]
