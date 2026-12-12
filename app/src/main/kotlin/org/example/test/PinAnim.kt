@@ -47,19 +47,40 @@ object PinAnim {
 
     /** Called from Detail.addLayers whenever a style (re)loads. */
     fun add(style: Style) {
-        selectedPid = null; names = emptyList(); swayNames = emptyList(); selFeature = null
+        selectedPid = null; names = emptyList(); swayNames = emptyList(); selFeature = null; savedFilters = emptyMap()
         if (style.getSource(SRC) == null)
             style.addSource(GeoJsonSource(SRC, FeatureCollection.fromFeatures(emptyList<Feature>())))
         if (style.getLayer(LAYER) == null)
             style.addLayer(PinSymbols.makeLayer(LAYER, SRC, Expression.get("img"), PinSymbols.font(style)))
     }
 
-    /** Layer ids a tap should hit (a tilted pin lives on the overlay layer). */
-    val TAP_LAYERS = arrayOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL, LAYER)
+    /** Layer ids a tap should hit: our pins, the tilted overlay, and the style's own place (POI) pins. */
+    fun tapLayers(style: Style): Array<String> =
+        (listOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL, LAYER) + PoiPins.layers(style).map { it.id }).toTypedArray()
+
+    /** A tapped feature from any pin layer -> the common pin shape (pid, cat, name, color, sc). Null if it isn't a pin. */
+    fun normalize(f: Feature?): Feature? {
+        f ?: return null
+        if (f.getStringProperty("pid") != null) return f
+        val cls = f.getStringProperty("class") ?: return null       // a place (POI) pin of the basemap
+        val g = f.geometry() as? Point ?: return null
+        val name = f.getStringProperty("name") ?: ""
+        val cat = PoiPins.cat(cls)
+        val id = f.id()
+        return Feature.fromGeometry(Point.fromLngLat(g.longitude(), g.latitude())).also {
+            it.addStringProperty("pid", "poi:" + (id ?: name))
+            it.addStringProperty("cat", cat)
+            it.addStringProperty("name", name)
+            it.addStringProperty("color", PinCats.COLOR[cat] ?: "#78909C")
+            it.addNumberProperty("sc", 1f)
+            if (id != null) it.addStringProperty("poiid", id) else it.addStringProperty("poiname", name)
+        }
+    }
 
     /** [f] is the tapped pin feature, or null for a tap on empty map. */
-    fun onTap(scope: CoroutineScope, map: MapLibreMap, f: Feature?) {
+    fun onTap(scope: CoroutineScope, map: MapLibreMap, tapped: Feature?) {
         val style = map.style ?: return
+        val f = normalize(tapped)
         val pid = f?.getStringProperty("pid")
         if (pid != null && pid == selectedPid) { job?.cancel(); job = scope.launch { release(style) }; return }
         if (pid == null && selectedPid == null) return
@@ -73,6 +94,23 @@ object PinAnim {
     private fun easeOutBack(t: Float): Float {
         val c1 = 1.70158f; val c3 = c1 + 1f; val u = t - 1f
         return 1f + c3 * u * u * u + c1 * u * u
+    }
+
+    // the style's own place pins are hidden one at a time while their tilted copy is shown
+    private var savedFilters: Map<String, Expression?> = emptyMap()
+
+    private fun hideBasemapPin(style: Style, f: Feature) {
+        val hide = f.getStringProperty("poiid")?.let { Expression.neq(Expression.toString(Expression.id()), Expression.literal(it)) }
+            ?: f.getStringProperty("poiname")?.let { Expression.neq(Expression.get("name"), Expression.literal(it)) }
+            ?: return
+        val layers = PoiPins.layers(style)
+        savedFilters = layers.associate { it.id to it.filter }
+        for (l in layers) { val o = l.filter; l.setFilter(if (o != null) Expression.all(o, hide) else hide) }
+    }
+
+    private fun restoreBasemapPins(style: Style) {
+        for (l in PoiPins.layers(style)) if (savedFilters.containsKey(l.id)) l.setFilter(savedFilters[l.id] ?: Expression.literal(true))
+        savedFilters = emptyMap()
     }
 
     private fun mainLayers(style: Style) =
@@ -111,6 +149,7 @@ object PinAnim {
         val swayList = sway.mapIndexed { i, b -> "pinsel-$g-s$i".also { n -> style.addImage(n, b) } }
         names = list; swayNames = swayList; selFeature = f; selectedPid = pid
         mainLayers(style).forEach { it.setFilter(Expression.neq(Expression.get("pid"), Expression.literal(pid))) }
+        hideBasemapPin(style, f)
         for (n in list) { show(style, f, n); delay(FRAME_MS) }
         while (true) { // sway until released (the job is cancelled by the next tap)
             for (n in swayList) { show(style, f, n); delay(SWAY_MS) }
@@ -122,6 +161,7 @@ object PinAnim {
         if (f != null) for (n in names.reversed()) { show(style, f, n); delay(FRAME_MS - 6) }
         style.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
         mainLayers(style).forEach { it.setFilter(Expression.literal(true)) }
+        restoreBasemapPins(style)
         (names + swayNames).forEach { runCatching { style.removeImage(it) } }
         names = emptyList(); swayNames = emptyList(); selFeature = null; selectedPid = null
     }

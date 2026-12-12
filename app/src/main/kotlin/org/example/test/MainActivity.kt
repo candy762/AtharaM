@@ -158,6 +158,12 @@ private fun solidBuildings(style: Style) {
         }
 }
 
+/** Hides MapLibre's compass widget for good (disabling it via UiSettings can leave its view on screen). */
+private fun hideCompassView(v: android.view.View) {
+    if (v is org.maplibre.android.maps.widgets.CompassView) { v.isEnabled = false; v.visibility = android.view.View.GONE; return }
+    if (v is ViewGroup) for (i in 0 until v.childCount) hideCompassView(v.getChildAt(i))
+}
+
 private const val BUILDING_GROUND = "building-ground-fill"
 
 /**
@@ -351,7 +357,8 @@ fun MapScreen() {
     LaunchedEffect(Unit) {
         mapView.getMapAsync { m ->
             map = m
-            m.uiSettings.isCompassEnabled = true
+            m.uiSettings.isCompassEnabled = false // compass button removed
+            hideCompassView(mapView) // isCompassEnabled=false alone can leave the view visible
             m.uiSettings.isAttributionEnabled = true
             m.setMinZoomPreference(1.0)
             m.setMaxZoomPreference(20.0) // beyond this, tilted extrusions start clipping against the camera
@@ -370,7 +377,9 @@ fun MapScreen() {
             m.addOnMapClickListener { latLng ->
                 val pt = m.projection.toScreenLocation(latLng)
                 // tap a pin: it tilts in 3D (tap it again, or the empty map, to tilt it back). Nothing else for now.
-                val hit = m.queryRenderedFeatures(pt, *PinAnim.TAP_LAYERS).firstOrNull { it.getStringProperty("pid") != null }
+                val st = m.style
+                val hit = if (st == null) null else m.queryRenderedFeatures(pt, *PinAnim.tapLayers(st))
+                    .firstOrNull { PinAnim.normalize(it) != null }
                 PinAnim.onTap(scope, m, hit)
                 hit != null
             }

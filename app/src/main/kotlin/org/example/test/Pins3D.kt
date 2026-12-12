@@ -154,11 +154,8 @@ object Detail {
 
     // ---------------------------------------------------------------- style
     fun addLayers(style: Style) {
-        // 1. the basemap's flat POI symbols (icon + name) hand over to the image pins from zoom 15
-        val fade = Expression.interpolate(Expression.linear(), Expression.zoom(), Expression.stop(14.9, 1f), Expression.stop(15.0, 0f))
-        style.layers.filterIsInstance<SymbolLayer>().filter { it.sourceLayer == "poi" }.forEach {
-            it.setProperties(iconOpacity(fade), textOpacity(fade))
-        }
+        // 1. the style's own POI layers keep their collision/zoom rules; they just show the category pins
+        PoiPins.restyle(style) // (PinSymbols.add registers the pin images below)
 
         // 2. flat detail layers, under the building extrusions
         if (style.getSource(DETAIL_SOURCE) == null)
@@ -219,7 +216,7 @@ object Detail {
     private suspend fun runOnce(map: MapLibreMap) {
         val style = map.style ?: return
         val z = latestZoom
-        poiPins = if (z >= MIN_ZOOM_POI) queryPoiPins(map, style) else emptyList()
+        poiPins = emptyList() // place pins now come from the style's own POI layers (see PoiPins)
         push(style, z)
 
         if (z < MIN_ZOOM_OSM) return

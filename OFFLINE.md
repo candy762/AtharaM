@@ -21,11 +21,12 @@ Tune `DETAIL` in `assets/map/index.html` (min zoom, mirrors, concurrency, cache 
 page opens at the user's location at zoom 17 (needs location permission); otherwise it restores the last camera.
 
 ## Pins on the native screen (Pins3D.kt, PinImages.kt)
-Basemap POIs (from zoom 15), OSM entrances/parking points (zoom 16+) and dropped pins are drawn as image pins:
-a light teardrop with shading, a coloured centre disc carrying a white category glyph, and a label in the same
-colour. Images are drawn at runtime (no assets) and always face the camera; native MapLibre can't tilt textured
-3D models. Footprints, paths and parking areas are flat layers from live Overpass data (internet needed).
-`Pin3D` (stacked-disc pins) is no longer used by the map.
+Places (POIs) are the basemap style's own POI layers, so the style's collision rules and zoom thresholds decide
+what shows, as before. `PoiPins.restyle` only swaps each icon for the category pin (light teardrop, coloured
+centre disc, white glyph) and colours the name to match. Dropped pins, OSM entrances (zoom 18+) and parking points
+use a separate symbol layer. Footprints, paths and parking areas are flat layers from live Overpass data.
+Pins are images drawn at runtime and always face the camera (native MapLibre can't tilt textured 3D models).
+Unknown POI classes fall back to a gray "other" pin; edit `PoiPins.CLASSES` to map more.
 
 ## Pin select animation (PinAnim.kt)
 Tapping a pin tilts it in 3D (perspective lean, hinged at the tip, small spring + lift); tap it again or the empty

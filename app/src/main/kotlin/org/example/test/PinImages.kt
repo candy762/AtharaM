@@ -200,8 +200,8 @@ object PinImages {
 /** The symbol layer that shows the pins (POIs, entrances, parking points, dropped pins). */
 object PinSymbols {
     const val SOURCE = "pinimg-source"
-    const val LAYER = "pinimg-layer"            // zoom 15-19: crowded pins are thinned out by priority
-    const val LAYER_FULL = "pinimg-layer-full"  // zoom 19+: every pin, overlap allowed
+    const val LAYER = "pinimg-layer"            // dropped pins, entrances, parking points (zoom 15-19)
+    const val LAYER_FULL = "pinimg-layer-full"  // same, overlap allowed from zoom 19
     private const val FULL_ZOOM = 19f
 
     /** The basemap's own label font, so the glyphs exist in the style's font server. */
@@ -216,19 +216,13 @@ object PinSymbols {
             iconAnchor(Property.ICON_ANCHOR_BOTTOM),
             iconAllowOverlap(overlap),
             iconIgnorePlacement(false),   // pins block labels, so labels no longer print over neighbouring pins
-            iconPadding(14f),  // generous clearance: a pin hides any lower-priority pin within this many px
-            textPadding(6f),
-            symbolSortKey(Expression.get("prio")), // important places and dropped pins win a crowded spot
+            iconPadding(3f),
+            textPadding(2f),
+            symbolSortKey(Expression.get("prio")), // dropped pins win a crowded spot
             iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
             iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
-            iconSize(
-                Expression.product(
-                    Expression.get("sc"),
-                    Expression.interpolate(Expression.linear(), Expression.zoom(),
-                        Expression.stop(14, 0.65f), Expression.stop(19, 1.05f)),
-                )
-            ),
-                textField(Expression.get("name")),
+            iconSize(Expression.product(Expression.get("sc"), sizeBase())),
+            textField(Expression.get("name")),
             textFont(font),
             textSize(11.5f),
             textMaxWidth(8f),
@@ -239,6 +233,10 @@ object PinSymbols {
             textHaloColor(Color.WHITE),
             textHaloWidth(1.6f),
         )
+
+    /** On-screen size by zoom, shared by every pin layer so a tilted pin matches the one it replaces. */
+    fun sizeBase(): Expression = Expression.interpolate(Expression.linear(), Expression.zoom(),
+        Expression.stop(14, 0.55f), Expression.stop(19, 0.9f))
 
     fun add(style: Style) {
         PinCats.COLOR.forEach { (cat, hex) ->
@@ -253,5 +251,56 @@ object PinSymbols {
             it.minZoom = 15f; it.maxZoom = FULL_ZOOM })
         style.addLayer(makeLayer(LAYER_FULL, SOURCE, image, font(style), overlap = true).also {
             it.minZoom = FULL_ZOOM })
+    }
+}
+
+/**
+ * The basemap's own POI layers (icon + name, with the style's collision rules and zoom thresholds) are kept.
+ * Only their picture and label colour change: the sprite icon becomes the category pin, the name takes the
+ * category colour. Density is therefore whatever the map style decides, not something we thin out ourselves.
+ */
+object PoiPins {
+    /** OpenMapTiles poi `class` values per pin category (each value in exactly one category). */
+    val CLASSES: Map<String, List<String>> = linkedMapOf(
+        "lodging" to listOf("lodging", "hotel", "hostel", "motel", "guest_house"),
+        "food" to listOf("restaurant", "fast_food", "cafe", "food", "bakery", "ice_cream", "food_court"),
+        "bar" to listOf("bar", "pub", "beer", "alcohol_shop", "nightclub", "biergarten"),
+        "shop" to listOf("shop", "grocery", "department_store", "clothing_store", "jewelry", "florist", "convenience",
+            "supermarket", "marketplace", "mall", "furniture", "bicycle", "butcher", "hardware", "mobile_phone",
+            "optician", "bookstore", "gift"),
+        "parking" to listOf("parking", "bicycle_parking"),
+        "park" to listOf("park", "playground", "garden", "pitch", "stadium", "swimming", "golf", "sports_centre",
+            "fitness_centre", "dog_park", "zoo", "campsite", "picnic_site"),
+        "health" to listOf("hospital", "pharmacy", "doctor", "dentist", "veterinary", "clinic"),
+        "transit" to listOf("bus", "railway", "subway", "tram_stop", "ferry_terminal", "airport", "aerialway", "harbor",
+            "bus_station", "bus_stop", "station"),
+        "school" to listOf("school", "college", "university", "library", "kindergarten"),
+        "civic" to listOf("bank", "atm", "post", "town_hall", "police", "fire_station", "courthouse", "embassy", "government"),
+    )
+
+    fun layers(style: Style): List<SymbolLayer> =
+        style.layers.filterIsInstance<SymbolLayer>().filter { it.sourceLayer == "poi" }
+
+    /** Category of a POI feature (Kotlin side, used when a pin is tapped). */
+    fun cat(cls: String?): String = CLASSES.entries.firstOrNull { cls in it.value }?.key ?: "other"
+
+    private fun byClass(map: (String) -> String): Expression {
+        val v = ArrayList<Expression>()
+        for ((cat, list) in CLASSES) for (c in list) { v.add(Expression.literal(c)); v.add(Expression.literal(map(cat))) }
+        v.add(Expression.literal(map("other")))
+        return Expression.match(Expression.get("class"), *v.toTypedArray())
+    }
+
+    fun restyle(style: Style) {
+        val image = byClass { "pin-$it" }
+        val color = Expression.toColor(byClass { PinCats.COLOR[it] ?: "#78909C" })
+        for (l in layers(style)) l.setProperties(
+            iconImage(image),
+            iconAnchor(Property.ICON_ANCHOR_BOTTOM), // the tip sits on the place; the name stays just below it
+            iconSize(PinSymbols.sizeBase()),
+            textColor(color),
+            textHaloColor(Color.WHITE),
+            textHaloWidth(1.6f),
+        )
     }
 }
