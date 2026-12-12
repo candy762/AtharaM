@@ -607,7 +607,42 @@ function addDetailLayers(before) {
 }
 
 // ------------------------------------------------------------------ style tweaks (same as native screen)
+// ------------------------------------------------------------------ palette (same as the native screen)
+// slate blue highways, white local streets with light-gray borders, light-cyan water, mint parks, off-white land
+const PAL = { bg: '#F4F6F8', block: '#ECEFF3', parking: '#E3E7EC', mint: '#CBE8D3', water: '#B6EBF3', waterway: '#8EDCE9',
+  waterLabel: '#2F8FA6', slate: '#53708F', slateCasing: '#3B5571', local: '#FFFFFF', localCasing: '#C9D1D9',
+  path: '#CDD4DB', rail: '#B9C5D1' };
+function applyPalette() {
+  const has = (k, ...w) => w.some(x => k.includes(x));
+  const base = map.getStyle().layers.find(l => l.type === 'fill-extrusion' && l.id.includes('building'))?.source || 'openmaptiles';
+  const set = (id, prop, v) => { try { map.setPaintProperty(id, prop, v); } catch (e) {} };
+  for (const l of map.getStyle().layers) {
+    if (l.type === 'background') { set(l.id, 'background-color', PAL.bg); continue; }
+    if (l.source !== base) continue;
+    const k = `${l.id} ${l['source-layer'] || ''}`.toLowerCase();
+    if (l.type === 'fill') {
+      const c = has(k, 'water') ? PAL.water : has(k, 'parking') ? PAL.parking
+        : has(k, 'park', 'grass', 'wood', 'forest', 'scrub', 'garden', 'pitch', 'golf', 'wetland', 'recreation',
+                 'playground', 'cemetery', 'meadow', 'farm') ? PAL.mint
+        : has(k, 'landuse') ? PAL.block : null;
+      if (c) { set(l.id, 'fill-color', c); set(l.id, 'fill-outline-color', c); set(l.id, 'fill-opacity', 1); }
+    } else if (l.type === 'line') {
+      const casing = k.includes('casing');
+      let c = null;
+      if (has(k, 'waterway') || (has(k, 'water') && !has(k, 'transport'))) c = PAL.waterway;
+      else if (has(k, 'transportation', 'road', 'bridge', 'tunnel', 'highway')) {
+        if (has(k, 'motorway', 'trunk', 'primary')) c = casing ? PAL.slateCasing : PAL.slate;
+        else if (has(k, 'rail', 'transit', 'subway')) c = PAL.rail;
+        else if (has(k, 'path', 'pedestrian', 'footway', 'steps')) c = casing ? null : PAL.path;
+        else c = casing ? PAL.localCasing : PAL.local;
+      }
+      if (c) set(l.id, 'line-color', c);
+    } else if (l.type === 'symbol' && has(k, 'water_name', 'waterway')) set(l.id, 'text-color', PAL.waterLabel);
+  }
+}
+
 function tweakStyle() {
+  applyPalette();
   for (const l of map.getStyle().layers) {
     if (l.type === 'fill-extrusion' && l.id.includes('building')) {
       const sl = map.getLayer(l.id);

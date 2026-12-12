@@ -133,11 +133,16 @@ private fun keepExtrusionsVisible(style: Style) {
         .forEach { it.maxZoom = 24f }
 }
 
-/** Buildings become translucent so the road / rail / bridge shapes read clearly through and in front of them. */
-private fun fadeBuildings(style: Style) {
+/** Buildings are solid, opaque medium-dark gray (#546E7A), keeping their real 3D height. */
+private fun solidBuildings(style: Style) {
     style.layers.filterIsInstance<FillExtrusionLayer>()
         .filter { it.id.contains("building") }
-        .forEach { it.setProperties(fillExtrusionOpacity(0.35f)) }
+        .forEach {
+            it.setProperties(
+                fillExtrusionColor(AColor.parseColor("#546E7A")),
+                fillExtrusionOpacity(1f),
+            )
+        }
 }
 
 private const val CONTACT_SHADOW = "building-contact-shadow"
@@ -345,7 +350,8 @@ fun MapScreen() {
         m.setStyle(Style.Builder().fromUri(LIBERTY_STYLE)) { style ->
             ensureBuildings3D(style)
             keepExtrusionsVisible(style)
-            fadeBuildings(style)
+            solidBuildings(style)
+            MapPalette.apply(style) // slate / white / cyan / mint / off-white palette
             ensureContactShadow(style)
             Indoor.addLayers(style)
             Infra.addLayer(style) // real bridges / tunnels / stairs + curved props

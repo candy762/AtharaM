@@ -32,3 +32,8 @@ Tapping a pin tilts it in 3D (perspective lean, hinged at the tip, small spring 
 map to tilt it back. Frames are pre-rendered per selection and swapped on an overlay layer. Taps do nothing else.
 Tune `TILT_X`, `TILT_Y`, `LIFT`, `FRAMES`, `FRAME_MS` in PinAnim.kt.
 While selected, the pin keeps a gentle idle sway (`SWAY_*` in PinAnim.kt), about 14 frames/s on one overlay feature.
+
+## Map palette (MapPalette.kt, and applyPalette() in assets/map/index.html)
+Slate-blue highways/arterials, white local streets with light-gray borders, light-cyan water, mint parks,
+cool off-white background and land blocks. Applied on top of Liberty by matching layer ids / source-layers;
+edit the colour constants at the top of either file.
