@@ -12,3 +12,10 @@
    Without these the page falls back to the online OpenFreeMap style.
 
 Model compression: Meshopt (recommended) and Draco are both decoded locally; KTX2 textures are not supported yet.
+
+## Detail overlay (live OSM / Overpass)
+At street level (zoom 16+) the map page fetches building footprints, entrances, pedestrian paths and parking
+areas from Overpass (per z16 tile, around the camera) and draws them on top of the basemap. This needs internet,
+even when an offline basemap is installed; offline it simply shows "OSM detail unavailable" and retries.
+Tune `DETAIL` in `assets/map/index.html` (min zoom, mirrors, concurrency, cache size). With no saved camera the
+page opens at the user's location at zoom 17 (needs location permission); otherwise it restores the last camera.

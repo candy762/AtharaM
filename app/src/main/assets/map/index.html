@@ -10,6 +10,9 @@
   #chip { position: absolute; left: 8px; bottom: calc(8px + env(safe-area-inset-bottom));
           padding: 4px 10px; border-radius: 12px; background: rgba(0,0,0,.6); color: #fff;
           font: 12px sans-serif; pointer-events: none; }
+  #dchip { position: absolute; left: 8px; bottom: calc(40px + env(safe-area-inset-bottom)); display: none;
+           max-width: 80%; padding: 4px 10px; border-radius: 12px; background: rgba(0,0,0,.6); color: #fff;
+           font: 12px sans-serif; pointer-events: none; }
 </style>
 <script src="./lib/maplibre-gl.js"></script>
 <script src="./lib/pmtiles.js"></script> <!-- optional: only needed for an offline .pmtiles basemap -->
@@ -23,6 +26,7 @@
 <body>
 <div id="map"></div>
 <div id="chip">loading…</div>
+<div id="dchip"></div>
 <script>
   // If the bundled libraries were never fetched, say so instead of staying blank.
   setTimeout(() => {
@@ -73,11 +77,12 @@ const basemap = await pickStyle();
 const chip = document.getElementById('chip');
 const bridge = window.Android; // Kotlin bridge; undefined in a desktop browser
 
+let hadSavedCamera = false;
 function startCamera() {
   try {
     const v = String(bridge?.getCamera?.() ?? '').split(',').map(Number);
     if (v.length === 5 && v.every(Number.isFinite))
-      return { center: [v[1], v[0]], zoom: v[2], bearing: v[3], pitch: v[4] };
+      return hadSavedCamera = true,  { center: [v[1], v[0]], zoom: v[2], bearing: v[3], pitch: v[4] };
   } catch (e) {}
   return { center: [0, 20], zoom: 2, bearing: 0, pitch: 60 };
 }
@@ -86,7 +91,7 @@ function startCamera() {
 const map = new maplibregl.Map({
   container: 'map', style: basemap.style, ...startCamera(),
   maxPitch: 60, minZoom: 1, maxZoom: 20,
-  attributionControl: { compact: true },
+  attributionControl: { compact: true, customAttribution: 'Detail © OpenStreetMap contributors (Overpass)' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
 map.addControl(new maplibregl.GeolocateControl({
@@ -367,6 +372,240 @@ function addBuildingAO() {
   }
 }
 
+// ------------------------------------------------------------------ detail overlay (live OSM via Overpass)
+// Building footprints, entrances, pedestrian paths and parking areas, fetched per z16 tile for the
+// area around the camera and drawn as MapLibre layers. World view (z<16) stays light: nothing is fetched.
+const DETAIL = {
+  minZoom: 16,         // overlay layers + fetching start here (street level)
+  tileZoom: 16,        // Overpass is queried per z16 tile (~600 m wide at the equator)
+  maxTilesPerView: 9,  // at most the 3x3 tiles around the camera centre
+  concurrency: 2,      // parallel Overpass requests (be polite to the public servers)
+  maxFeatures: 30000,  // when exceeded the cache is flushed and refetched on demand
+  retryAfterMs: 20000, // do not hammer a tile that just failed
+  endpoints: [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+  ],
+};
+const dchip = document.getElementById('dchip');
+const features = new Map();      // "w123#0" -> GeoJSON feature (deduped across tiles)
+const tileState = new Map();     // "z/x/y" -> 'done' | 'loading' | failedAtTimestamp
+let epIdx = 0, detailRunning = 0, setDataTimer = null;
+let detailFC = { type: 'FeatureCollection', features: [] };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const tkey = (z, x, y) => `${z}/${x}/${y}`;
+
+function tileBBox(z, x, y) { // -> [south, west, north, east]
+  const n = 2 ** z, lon = k => k / n * 360 - 180;
+  const lat = k => Math.atan(Math.sinh(Math.PI * (1 - 2 * k / n))) * 180 / Math.PI;
+  return [lat(y + 1), lon(x), lat(y), lon(x + 1)];
+}
+function lonLatToTile(lng, lat, z) {
+  const n = 2 ** z, s = Math.sin(lat * Math.PI / 180);
+  return [Math.floor((lng + 180) / 360 * n), Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n)];
+}
+function overpassQuery([s, w, n, e]) {
+  const b = `(${s.toFixed(6)},${w.toFixed(6)},${n.toFixed(6)},${e.toFixed(6)})`;
+  return `[out:json][timeout:25];(
+    way["building"]${b}; relation["building"]["type"="multipolygon"]${b};
+    node["entrance"]${b}; node["barrier"="entrance"]${b}; node["amenity"="parking_entrance"]${b};
+    way["highway"~"^(footway|path|pedestrian|steps|corridor|living_street|track)$"]${b};
+    way["amenity"="parking"]${b}; relation["amenity"="parking"]["type"="multipolygon"]${b};
+    node["amenity"="parking"]${b};
+  );out geom;`;
+}
+
+// ---- Overpass JSON -> GeoJSON
+const toCoords = g => g.map(p => [p.lon, p.lat]);
+const samePt = (a, b) => a[0] === b[0] && a[1] === b[1];
+const isClosed = r => r.length > 3 && samePt(r[0], r[r.length - 1]);
+function stitch(ways) { // join open member ways into closed rings
+  const open = ways.map(w => w.slice()), rings = [];
+  while (open.length) {
+    let cur = open.pop();
+    while (!isClosed(cur)) {
+      const end = cur[cur.length - 1];
+      let i = open.findIndex(w => samePt(w[0], end)), rev = false;
+      if (i < 0) { i = open.findIndex(w => samePt(w[w.length - 1], end)); rev = i >= 0; }
+      if (i < 0) break;
+      const nx = open.splice(i, 1)[0]; if (rev) nx.reverse();
+      cur = cur.concat(nx.slice(1));
+    }
+    if (isClosed(cur)) rings.push(cur);
+  }
+  return rings;
+}
+function inRing(pt, ring) {
+  let c = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+function kindOf(t) {
+  if (t.building) return 'building';
+  if (t.amenity === 'parking') return 'parking';
+  return 'path';
+}
+function convert(el) {
+  const t = el.tags || {}, out = [], id = el.type[0] + el.id;
+  if (el.type === 'node') {
+    let kind = null;
+    if (t.entrance || t.barrier === 'entrance') kind = 'entrance';
+    else if (t.amenity === 'parking_entrance') kind = 'entrance';
+    else if (t.amenity === 'parking') kind = 'parking';
+    if (!kind) return out;
+    out.push({ type: 'Feature', properties: { id, kind,
+      entrance: t.amenity === 'parking_entrance' ? 'parking' : (t.entrance || 'yes'), name: t.name || t.ref || '' },
+      geometry: { type: 'Point', coordinates: [el.lon, el.lat] } });
+    return out;
+  }
+  const kind = kindOf(t);
+  const props = { id, kind, name: t.name || '', highway: t.highway || '',
+    height: parseFloat(t.height) || (parseFloat(t['building:levels']) || 0) * 3 };
+  if (el.type === 'way' && el.geometry) {
+    const c = toCoords(el.geometry);
+    if (kind === 'path') {
+      out.push({ type: 'Feature', properties: props, geometry: { type: 'LineString', coordinates: c } });
+    } else if (isClosed(c)) {
+      out.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [c] } });
+    }
+  } else if (el.type === 'relation' && el.members) { // multipolygon buildings / parking lots
+    const outers = stitch(el.members.filter(m => m.type === 'way' && m.role !== 'inner' && m.geometry).map(m => toCoords(m.geometry)));
+    const inners = stitch(el.members.filter(m => m.type === 'way' && m.role === 'inner' && m.geometry).map(m => toCoords(m.geometry)));
+    outers.forEach(o => out.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon',
+      coordinates: [o, ...inners.filter(i => inRing(i[0], o))] } }));
+  }
+  return out;
+}
+
+// ---- fetching
+async function overpass(query) {
+  let lastErr = new Error('no endpoint');
+  for (let a = 0; a < DETAIL.endpoints.length * 2; a++) {
+    const ep = (epIdx + a) % DETAIL.endpoints.length;
+    const ctrl = new AbortController(), to = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const r = await fetch(DETAIL.endpoints[ep], { method: 'POST', signal: ctrl.signal,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(query) });
+      if (r.status === 429 || r.status >= 500) { lastErr = new Error('Overpass HTTP ' + r.status); await sleep(700 * (a + 1)); continue; }
+      if (!r.ok) throw new Error('Overpass HTTP ' + r.status);
+      const j = await r.json();
+      if (!j.elements.length && /timed out|runtime error|out of memory/i.test(j.remark || '')) throw new Error(j.remark);
+      epIdx = ep; // stick with the mirror that worked
+      return j;
+    } catch (e) { lastErr = e; } finally { clearTimeout(to); }
+  }
+  throw lastErr;
+}
+
+function scheduleSetData() {
+  if (setDataTimer) return;
+  setDataTimer = setTimeout(() => {
+    setDataTimer = null;
+    detailFC = { type: 'FeatureCollection', features: [...features.values()] };
+    map.getSource('osm-detail')?.setData(detailFC);
+  }, 150);
+}
+
+function wantedTiles() {
+  const c = map.getCenter(), z = DETAIL.tileZoom, [cx, cy] = lonLatToTile(c.lng, c.lat, z);
+  const b = map.getBounds(), [x0, y1] = lonLatToTile(b.getWest(), b.getSouth(), z), [x1, y0] = lonLatToTile(b.getEast(), b.getNorth(), z);
+  const list = [];
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    const x = cx + dx, y = cy + dy;
+    if (x >= x0 - 0 && x <= x1 + 0 && y >= y0 - 0 && y <= y1 + 0 || (dx === 0 && dy === 0)) list.push([x, y, Math.abs(dx) + Math.abs(dy)]);
+  }
+  return list.sort((a, b) => a[2] - b[2]).slice(0, DETAIL.maxTilesPerView);
+}
+
+function setDetailChip(text) { dchip.textContent = text; dchip.style.display = text ? 'block' : 'none'; }
+
+function nextTile() {
+  const now = Date.now();
+  for (const [x, y] of wantedTiles()) {
+    const st = tileState.get(tkey(DETAIL.tileZoom, x, y));
+    if (st === 'done' || st === 'loading') continue;
+    if (typeof st === 'number' && now - st < DETAIL.retryAfterMs) continue;
+    return [x, y];
+  }
+  return null;
+}
+
+async function detailWorker() {
+  let t;
+  while ((t = nextTile())) {
+    const key = tkey(DETAIL.tileZoom, t[0], t[1]);
+    tileState.set(key, 'loading');
+    try {
+      const j = await overpass(overpassQuery(tileBBox(DETAIL.tileZoom, t[0], t[1])));
+      for (const el of j.elements) convert(el).forEach((f, i) => features.set(`${f.properties.id}#${i}`, f));
+      tileState.set(key, 'done');
+      scheduleSetData();
+      if (features.size > DETAIL.maxFeatures) { features.clear(); tileState.clear(); scheduleSetData(); }
+    } catch (e) {
+      console.warn('overpass tile failed', key, e);
+      tileState.set(key, Date.now());
+      setDetailChip('OSM detail unavailable, retrying…');
+      setTimeout(updateDetail, DETAIL.retryAfterMs + 500);
+    }
+  }
+}
+
+async function updateDetail() {
+  if (map.getZoom() < DETAIL.minZoom) { setDetailChip('Zoom in to street level (z16+) for footprints, paths, entrances & parking'); return; }
+  if (detailRunning >= DETAIL.concurrency) return;
+  setDetailChip(nextTile() ? 'Loading OSM detail…' : '');
+  const n = DETAIL.concurrency - detailRunning;
+  await Promise.all(Array.from({ length: n }, async () => {
+    detailRunning++;
+    try { await detailWorker(); } finally { detailRunning--; }
+  }));
+  if (detailRunning === 0 && map.getZoom() >= DETAIL.minZoom) {
+    const failed = [...tileState.values()].some(v => typeof v === 'number');
+    setDetailChip(failed ? 'OSM detail unavailable, retrying…' : '');
+  }
+}
+
+function addDetailLayers(before) {
+  if (!map.getSource('osm-detail')) map.addSource('osm-detail', { type: 'geojson', data: detailFC });
+  for (const id of ['osm-parking-fill', 'osm-parking-line', 'osm-parking-pt', 'osm-footprint-fill', 'osm-footprint-line',
+                    'osm-path-casing', 'osm-path', 'osm-steps', 'osm-entrance']) if (map.getLayer(id)) map.removeLayer(id);
+  const z = DETAIL.minZoom, K = k => ['==', ['get', 'kind'], k], G = g => ['==', ['geometry-type'], g];
+  const add = l => map.addLayer({ source: 'osm-detail', minzoom: z, ...l }, before);
+  add({ id: 'osm-parking-fill', type: 'fill', filter: ['all', K('parking'), G('Polygon')],
+        paint: { 'fill-color': '#4c6ef5', 'fill-opacity': 0.30 } });
+  add({ id: 'osm-parking-line', type: 'line', filter: ['all', K('parking'), G('Polygon')],
+        paint: { 'line-color': '#364fc7', 'line-width': ['interpolate', ['linear'], ['zoom'], 16, 1, 20, 2.5] } });
+  add({ id: 'osm-parking-pt', type: 'circle', filter: ['all', K('parking'), G('Point')],
+        paint: { 'circle-color': '#4c6ef5', 'circle-radius': ['interpolate', ['linear'], ['zoom'], 16, 4, 20, 9],
+                 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
+  add({ id: 'osm-footprint-fill', type: 'fill', filter: ['all', K('building'), G('Polygon')],
+        paint: { 'fill-color': '#f08c00', 'fill-opacity': 0.16 } });
+  add({ id: 'osm-footprint-line', type: 'line', filter: ['all', K('building'), G('Polygon')],
+        layout: { 'line-join': 'round' },
+        paint: { 'line-color': '#e8590c', 'line-width': ['interpolate', ['linear'], ['zoom'], 16, 1.2, 20, 3] } });
+  const isSteps = ['==', ['get', 'highway'], 'steps'];
+  add({ id: 'osm-path-casing', type: 'line', filter: K('path'),
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-opacity': 0.9, 'line-width': ['interpolate', ['linear'], ['zoom'], 16, 3, 20, 8] } });
+  add({ id: 'osm-path', type: 'line', filter: ['all', K('path'), ['!', isSteps]],
+        layout: { 'line-join': 'round' },
+        paint: { 'line-color': '#e03131', 'line-dasharray': [2, 1.4],
+                 'line-width': ['interpolate', ['linear'], ['zoom'], 16, 1.5, 20, 4] } });
+  add({ id: 'osm-steps', type: 'line', filter: ['all', K('path'), isSteps],
+        layout: { 'line-join': 'round' },
+        paint: { 'line-color': '#862e9c', 'line-dasharray': [0.6, 0.6],
+                 'line-width': ['interpolate', ['linear'], ['zoom'], 16, 2, 20, 5] } });
+  add({ id: 'osm-entrance', type: 'circle', filter: K('entrance'),
+        paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 16, 3.5, 20, 8],
+                 'circle-color': ['match', ['get', 'entrance'], 'main', '#2f9e44', 'service', '#f59f00',
+                   'emergency', '#e03131', 'exit', '#868e96', 'parking', '#364fc7', '#1971c2'],
+                 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1.5 } });
+}
+
 // ------------------------------------------------------------------ style tweaks (same as native screen)
 function tweakStyle() {
   for (const l of map.getStyle().layers) {
@@ -378,11 +617,25 @@ function tweakStyle() {
   addBuildingAO();
   // models go under the labels so text stays readable, but above everything else
   const firstSymbol = map.getStyle().layers.find(l => l.type === 'symbol')?.id;
-  map.addLayer(modelLayer, firstSymbol);
+  addDetailLayers(firstSymbol);               // footprints, paths, entrances, parking
+  map.addLayer(modelLayer, firstSymbol);      // models stay above the detail layers
 }
 
 map.on('style.load', tweakStyle);
-map.on('load', updateStreaming);
+map.on('load', () => { updateStreaming(); updateDetail(); goToUser(); });
+// No saved camera yet: open at the user's position at street level so the detail is visible immediately.
+let userMoved = false;
+map.on('dragstart', () => { userMoved = true; });
+map.on('zoomstart', e => { if (e.originalEvent) userMoved = true; });
+function goToUser() {
+  if (hadSavedCamera || !navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(p => {
+    if (userMoved) return;
+    map.flyTo({ center: [p.coords.longitude, p.coords.latitude], zoom: 17, pitch: 50, duration: 1500 });
+  }, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+}
+let detailTimer = null;
+map.on('move', () => { clearTimeout(detailTimer); detailTimer = setTimeout(updateDetail, 400); });
 let lastMove = 0;
 map.on('move', () => { const n = performance.now(); if (n - lastMove > 600) { lastMove = n; updateStreaming(); } });
 map.on('moveend', () => {
@@ -394,6 +647,7 @@ map.on('moveend', () => {
     if (dm > CONFIG.recenterMeters) recenter(c);
   }
   updateStreaming();
+  updateDetail();
   try { bridge?.onCamera?.(c.lat, c.lng, map.getZoom(), map.getBearing(), map.getPitch()); } catch (e) {}
 });
 map.on('error', e => console.warn('map error', e?.error?.message ?? e));

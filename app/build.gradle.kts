@@ -19,8 +19,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val hasUnity = rootProject.file("unityLibrary").exists()
-
 android {
     namespace = "org.example.test"
     compileSdk = 37
@@ -31,12 +29,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
-        // Unity ships arm64 only; keeps the APK small and avoids x86 builds of IL2CPP.
-        if (hasUnity) ndk { abiFilters += "arm64-v8a" }
     }
-
-    // UnityMapActivity & friends only compile when the exported unityLibrary is present.
-    if (hasUnity) sourceSets.getByName("main").java.srcDir("src/unity/kotlin")
 
     buildFeatures {
         compose = true
@@ -67,10 +60,6 @@ dependencies {
     implementation(libs.maplibre.android)
     implementation(libs.androidx.webkit)
     debugImplementation(libs.androidx.ui.tooling)
-    if (hasUnity) {
-        implementation(project(":unityLibrary"))
-        implementation(fileTree(mapOf("dir" to "../unityLibrary/libs", "include" to listOf("*.jar"))))
-    }
 }
 
 // ---------------------------------------------------------------- offline map libraries
