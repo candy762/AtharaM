@@ -13,6 +13,8 @@ composeBom = "2025.02.00"
 lifecycleRuntimeKtx = "2.8.7"
 maplibre = "13.6.1"
 webkit = "1.11.0"
+# Must be the Haze release that provides hazeGlass / GlassStyle (the API used in frosted_glass.kt).
+haze = "SET_ME"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -26,6 +28,7 @@ androidx-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 androidx-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 maplibre-android = { module = "org.maplibre.gl:android-sdk", version.ref = "maplibre" }
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
+haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
 androidx-material3 = { module = "androidx.compose.material3:material3" }
 
 [plugins]

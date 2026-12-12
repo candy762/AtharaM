@@ -2,7 +2,10 @@ package org.example.test
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.speech.RecognizerIntent
 import android.graphics.Color as AColor
 import android.content.Context
 import android.location.Location
@@ -39,6 +42,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import org.example.test.ui.theme.TestTheme
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,6 +58,7 @@ import org.maplibre.android.location.engine.LocationEngineResult
 import org.maplibre.android.location.modes.CameraMode
 import org.maplibre.android.location.modes.RenderMode
 import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
@@ -300,7 +306,12 @@ fun MapScreen() {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
 
-    val mapView = remember { MapView(context).apply { layoutParams = ViewGroup.LayoutParams(-1, -1) } }
+    // textureMode: render into a TextureView so Haze can sample the map for the frosted-glass blur.
+    val mapView = remember {
+        MapView(context, MapLibreMapOptions.createFromAttributes(context).textureMode(true))
+            .apply { layoutParams = ViewGroup.LayoutParams(-1, -1) }
+    }
+    val hazeState = remember { HazeState() }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleVersion by remember { mutableIntStateOf(0) }   // bumps each time a style finishes loading
     var zoom by remember { mutableDoubleStateOf(3.0) }
@@ -359,6 +370,7 @@ fun MapScreen() {
             map = m
             m.uiSettings.isCompassEnabled = false // compass button removed
             hideCompassView(mapView) // isCompassEnabled=false alone can leave the view visible
+            m.uiSettings.isLogoEnabled = false // hide the MapLibre logo (attribution (i) button stays)
             m.uiSettings.isAttributionEnabled = true
             m.setMinZoomPreference(1.0)
             m.setMaxZoomPreference(20.0) // beyond this, tilted extrusions start clipping against the camera
@@ -526,43 +538,43 @@ fun MapScreen() {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
+            query = it; runSearch()
+        }
+    }
 
-        // ---- search bar + results
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize().hazeSource(hazeState))
+
+        // ---- frosted-glass search bar + results
         Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
-            OutlinedTextField(
-                value = query, onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text("Search places…") },
-                trailingIcon = {
-                    if (searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else if (query.isNotEmpty()) TextButton({ query = ""; hits = emptyList(); searchError = null }) { Text("Clear") }
+            FrostedSearchBar(
+                hazeState = hazeState,
+                query = query, onQueryChange = { query = it },
+                searching = searching,
+                onSearch = { runSearch() },
+                onClear = { query = ""; hits = emptyList(); searchError = null },
+                onMic = {
+                    try {
+                        voiceLauncher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        })
+                    } catch (_: ActivityNotFoundException) {
+                        searchError = "Voice search isn't available on this device"
+                    }
                 },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { runSearch() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                ),
             )
             if (hits.isNotEmpty() || searchError != null) {
-                Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    searchError?.let { Text(it, Modifier.padding(12.dp)) }
-                    hits.forEach { h ->
-                        Text(
-                            h.name, maxLines = 2,
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable {
-                                    addPin(h.name.substringBefore(","), h.lat, h.lon)
-                                    flyTo(h.lat, h.lon); hits = emptyList()
-                                }
-                                .padding(12.dp),
-                        )
-                        HorizontalDivider()
-                    }
-                }
+                FrostedResultsCard(
+                    hazeState = hazeState,
+                    error = searchError, hits = hits,
+                    modifier = Modifier.padding(top = 8.dp),
+                    onPick = { h ->
+                        addPin(h.name.substringBefore(","), h.lat, h.lon)
+                        flyTo(h.lat, h.lon); hits = emptyList()
+                    },
+                )
             }
         }
 
