@@ -328,8 +328,8 @@ fun MapScreen() {
             }
             m.addOnMapClickListener { latLng ->
                 val pt = m.projection.toScreenLocation(latLng)
-                val f = m.queryRenderedFeatures(pt, PINS_LAYER).firstOrNull()
-                val id = f?.getNumberProperty("id")?.toLong()
+                val pid = m.queryRenderedFeatures(pt, Pin3D.LAYER).firstNotNullOfOrNull { it.getStringProperty("pid") }
+                val id = if (pid != null && pid.startsWith("drop:")) pid.removePrefix("drop:").toLongOrNull() else null
                 selected = pins.firstOrNull { it.id == id }
                 selected != null
             }
@@ -350,6 +350,7 @@ fun MapScreen() {
             Indoor.addLayers(style)
             Infra.addLayer(style) // real bridges / tunnels / stairs + curved props
             addPinsLayer(style)
+            Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
             styleVersion++
         }
     }
@@ -359,7 +360,10 @@ fun MapScreen() {
 
     // --- push pins into the style whenever they (or the style) change
     LaunchedEffect(styleVersion, pins.toList(), zoomKey) {
-        map?.getStyle { it.getSourceAs<GeoJsonSource>(PINS_SOURCE)?.setGeoJson(pins.toList().toCollection(zoomKey / 4.0)) }
+        val m = map ?: return@LaunchedEffect
+        if (styleVersion == 0) return@LaunchedEffect
+        Detail.setUserPins(pins.toList()) // dropped pins use the same 3D pin as POIs
+        Detail.request(scope, m, m.cameraPosition.zoom)
     }
 
     // --- real infrastructure (roads, curbs, sidewalks, rails, platforms, bridges, tunnels, stairs):
@@ -384,6 +388,13 @@ fun MapScreen() {
         val fc = withContext(Dispatchers.Default) { Infra.generate(raw, z) }
         style.getSourceAs<GeoJsonSource>(Infra.SOURCE)?.setGeoJson(fc)
         lastInfraKey = key
+    }
+
+    // --- OSM detail (footprints, paths, parking) + 3D pins; refreshed when the camera settles
+    LaunchedEffect(styleVersion, infraTick, indoor) {
+        val m = map ?: return@LaunchedEffect
+        if (styleVersion == 0 || indoor) return@LaunchedEffect
+        Detail.request(scope, m, m.cameraPosition.zoom)
     }
 
     // --- indoor mode: venue visibility, selected floor, hide outdoor buildings

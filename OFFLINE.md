@@ -19,3 +19,9 @@ areas from Overpass (per z16 tile, around the camera) and draws them on top of t
 even when an offline basemap is installed; offline it simply shows "OSM detail unavailable" and retries.
 Tune `DETAIL` in `assets/map/index.html` (min zoom, mirrors, concurrency, cache size). With no saved camera the
 page opens at the user's location at zoom 17 (needs location permission); otherwise it restores the last camera.
+
+## 3D pins on the native screen (Pins3D.kt)
+Basemap POIs, entrances and parking points are drawn as upright 3D pins on the native map; footprints, paths and
+parking areas are drawn flat (zoom 16+), all from live Overpass data (internet needed for the OSM part; POI pins
+come from the basemap tiles). Native MapLibre cannot render glTF, so the pin is a stack of extruded discs that
+follows the outline measured from the supplied pin image. Tune sizes/colours in `Detail` / `Pin3D`.
