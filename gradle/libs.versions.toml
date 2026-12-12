@@ -6,15 +6,15 @@ agp = "9.2.0"
 # Kotlin version is needed explicitly now: the Compose compiler is a
 # Kotlin compiler plugin (org.jetbrains.kotlin.plugin.compose) and its
 # version must match the Kotlin version AGP 9's built-in support uses.
-kotlin = "2.1.0"
+kotlin = "2.4.21"
 coreKtx = "1.19.0"
 activityCompose = "1.10.1"
-composeBom = "2025.02.00"
+composeBom = "2026.08.00"
 lifecycleRuntimeKtx = "2.8.7"
 maplibre = "13.6.1"
 webkit = "1.11.0"
-# Must be the Haze release that provides hazeGlass / GlassStyle (the API used in frosted_glass.kt).
-haze = "SET_ME"
+# 2.2.0 is the first release with edgeOutline / rimHighlight (used by the frosted search bar).
+haze = "2.2.0"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -29,6 +29,7 @@ androidx-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview
 maplibre-android = { module = "org.maplibre.gl:android-sdk", version.ref = "maplibre" }
 androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
+haze-glass = { module = "dev.chrisbanes.haze:haze-glass", version.ref = "haze" }
 androidx-material3 = { module = "androidx.compose.material3:material3" }
 
 [plugins]
