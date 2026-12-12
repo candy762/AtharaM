@@ -135,7 +135,7 @@ object Detail {
     )
 
     private data class PinSpec(val key: String, val lat: Double, val lon: Double, val cat: String,
-                               val name: String = "", val scale: Float = 1f)
+                               val name: String = "", val scale: Float = 1f, val prio: Float = 50f)
 
     // ---- state (touched on the main thread only)
     private var job: Job? = null
@@ -203,7 +203,7 @@ object Detail {
 
     /** Pins the user dropped (long-press). Drawn with the same 3D style, red frame; ids are "drop:<id>". */
     fun setUserPins(pins: List<Pin>) {
-        userPins = pins.map { PinSpec("drop:${it.id}", it.lat, it.lon, "drop", it.title, 1.15f) }
+        userPins = pins.map { PinSpec("drop:${it.id}", it.lat, it.lon, "drop", it.title, 1.15f, 0f) }
     }
 
     // ---------------------------------------------------------------- refresh loop
@@ -257,7 +257,7 @@ object Detail {
         }
         val all = ArrayList<PinSpec>(poiPins)
         all.addAll(userPins)
-        if (zoom >= MIN_ZOOM_OSM) all.addAll(osmPins.values)
+        if (zoom >= 18.0) all.addAll(osmPins.values) // entrances / parking points only when close
         val key = "${all.size}:${all.sumOf { (it.key + it.name).hashCode().toLong() }}"
         if (pushedStyle !== style || key != pushedPinsKey) {
             val out = ArrayList<Feature>(all.size)
@@ -267,6 +267,7 @@ object Detail {
                 it.addStringProperty("color", PinCats.COLOR[p.cat] ?: "#78909C")
                 it.addStringProperty("pid", p.key)
                 it.addNumberProperty("sc", p.scale)
+                it.addNumberProperty("prio", p.prio) // lower = placed first when pins crowd each other
             })
             style.getSourceAs<GeoJsonSource>(PinSymbols.SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(out))
             pushedPinsKey = key
@@ -293,6 +294,15 @@ object Detail {
         }
     }
 
+    /** How many place pins may exist at a zoom: only the most important when zoomed out, all of them up close. */
+    private fun poiLimit(zoom: Double) = when {
+        zoom < 16.0 -> 12
+        zoom < 17.0 -> 22
+        zoom < 18.0 -> 36
+        zoom < 19.0 -> 70
+        else -> MAX_POI_PINS
+    }
+
     private fun queryPoiPins(map: MapLibreMap, style: Style): List<PinSpec> {
         val src = style.layers.filterIsInstance<FillExtrusionLayer>()
             .firstOrNull { it.id.contains("building") }?.sourceId ?: "openmaptiles"
@@ -314,9 +324,11 @@ object Detail {
             val key = "poi:%.5f:%.5f:%s".format(lat, lon, name)
             if (!seen.add(key)) continue // the same POI comes back once per tile that contains it
             val d = (lat - c.latitude) * (lat - c.latitude) + (lon - c.longitude) * (lon - c.longitude)
-            out.add(Pair(d, PinSpec(key, lat, lon, poiCat(cls, sub), name)))
+            val rank = f.getNumberProperty("rank")?.toFloat() ?: 50f // OpenMapTiles: lower = more important
+            // most important first; distance to the screen centre only breaks ties
+            out.add(Pair((10f + rank) + d * 1000.0, PinSpec(key, lat, lon, poiCat(cls, sub), name, 1f, 10f + rank)))
         }
-        return out.sortedBy { it.first }.take(MAX_POI_PINS).map { it.second }
+        return out.sortedBy { it.first }.take(poiLimit(latestZoom)).map { it.second }
     }
 
     // ---------------------------------------------------------------- Overpass
@@ -382,11 +394,11 @@ object Detail {
                 val ent = tags.optString("entrance", "")
                 when {
                     ent.isNotEmpty() || tags.optString("barrier") == "entrance" ->
-                        pins.add(PinSpec(id, lat, lon, entranceCat(ent.ifEmpty { "yes" }), "", 0.7f))
+                        pins.add(PinSpec(id, lat, lon, entranceCat(ent.ifEmpty { "yes" }), "", 0.7f, 200f))
                     tags.optString("amenity") == "parking_entrance" ->
-                        pins.add(PinSpec(id, lat, lon, "entrance_parking", "", 0.7f))
+                        pins.add(PinSpec(id, lat, lon, "entrance_parking", "", 0.7f, 200f))
                     tags.optString("amenity") == "parking" ->
-                        pins.add(PinSpec(id, lat, lon, "parking", tags.optString("name", ""), 0.8f))
+                        pins.add(PinSpec(id, lat, lon, "parking", tags.optString("name", ""), 0.8f, 150f))
                 }
                 continue
             }

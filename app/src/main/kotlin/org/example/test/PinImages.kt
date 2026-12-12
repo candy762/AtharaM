@@ -200,7 +200,9 @@ object PinImages {
 /** The symbol layer that shows the pins (POIs, entrances, parking points, dropped pins). */
 object PinSymbols {
     const val SOURCE = "pinimg-source"
-    const val LAYER = "pinimg-layer"
+    const val LAYER = "pinimg-layer"            // zoom 15-19: crowded pins are thinned out by priority
+    const val LAYER_FULL = "pinimg-layer-full"  // zoom 19+: every pin, overlap allowed
+    private const val FULL_ZOOM = 19f
 
     /** The basemap's own label font, so the glyphs exist in the style's font server. */
     fun font(style: Style): Array<String> = runCatching {
@@ -208,23 +210,25 @@ object PinSymbols {
     }.getOrNull() ?: arrayOf("Noto Sans Regular")
 
     /** Pin symbol layer; [image] picks the icon (by category for the main layer, by animation frame for the selected pin). */
-    fun makeLayer(id: String, source: String, image: Expression, font: Array<String>): SymbolLayer =
+    fun makeLayer(id: String, source: String, image: Expression, font: Array<String>, overlap: Boolean = true): SymbolLayer =
         SymbolLayer(id, source).withProperties(
             iconImage(image),
             iconAnchor(Property.ICON_ANCHOR_BOTTOM),
-            iconAllowOverlap(true),
-            iconIgnorePlacement(true),
+            iconAllowOverlap(overlap),
+            iconIgnorePlacement(false),   // pins block labels, so labels no longer print over neighbouring pins
+            iconPadding(14f),  // generous clearance: a pin hides any lower-priority pin within this many px
+            textPadding(6f),
+            symbolSortKey(Expression.get("prio")), // important places and dropped pins win a crowded spot
             iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
             iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
             iconSize(
                 Expression.product(
                     Expression.get("sc"),
                     Expression.interpolate(Expression.linear(), Expression.zoom(),
-                        Expression.stop(14, 0.8f), Expression.stop(19, 1.05f)),
+                        Expression.stop(14, 0.65f), Expression.stop(19, 1.05f)),
                 )
             ),
-            symbolZOrder(Property.SYMBOL_Z_ORDER_VIEWPORT_Y), // nearer pins draw over farther ones
-            textField(Expression.get("name")),
+                textField(Expression.get("name")),
             textFont(font),
             textSize(11.5f),
             textMaxWidth(8f),
@@ -243,7 +247,11 @@ object PinSymbols {
         if (style.getSource(SOURCE) == null)
             style.addSource(GeoJsonSource(SOURCE, FeatureCollection.fromFeatures(emptyList<Feature>())))
         if (style.getLayer(LAYER) != null) return
-        style.addLayer(makeLayer(LAYER, SOURCE,
-            Expression.concat(Expression.literal("pin-"), Expression.get("cat")), font(style)))
+        val image = Expression.concat(Expression.literal("pin-"), Expression.get("cat"))
+        // zoomed out, pins that would collide are thinned out (lowest priority first); from zoom 19 all show
+        style.addLayer(makeLayer(LAYER, SOURCE, image, font(style), overlap = false).also {
+            it.minZoom = 15f; it.maxZoom = FULL_ZOOM })
+        style.addLayer(makeLayer(LAYER_FULL, SOURCE, image, font(style), overlap = true).also {
+            it.minZoom = FULL_ZOOM })
     }
 }

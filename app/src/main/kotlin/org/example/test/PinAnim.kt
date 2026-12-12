@@ -55,7 +55,7 @@ object PinAnim {
     }
 
     /** Layer ids a tap should hit (a tilted pin lives on the overlay layer). */
-    val TAP_LAYERS = arrayOf(PinSymbols.LAYER, LAYER)
+    val TAP_LAYERS = arrayOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL, LAYER)
 
     /** [f] is the tapped pin feature, or null for a tap on empty map. */
     fun onTap(scope: CoroutineScope, map: MapLibreMap, f: Feature?) {
@@ -75,7 +75,8 @@ object PinAnim {
         return 1f + c3 * u * u * u + c1 * u * u
     }
 
-    private fun mainLayer(style: Style) = style.getLayer(PinSymbols.LAYER) as? SymbolLayer
+    private fun mainLayers(style: Style) =
+        listOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL).mapNotNull { style.getLayer(it) as? SymbolLayer }
 
     private fun show(style: Style, base: Feature, img: String) {
         val g = base.geometry() as? Point ?: return
@@ -109,7 +110,7 @@ object PinAnim {
         val list = frames.mapIndexed { i, b -> "pinsel-$g-$i".also { n -> style.addImage(n, b) } }
         val swayList = sway.mapIndexed { i, b -> "pinsel-$g-s$i".also { n -> style.addImage(n, b) } }
         names = list; swayNames = swayList; selFeature = f; selectedPid = pid
-        mainLayer(style)?.setFilter(Expression.neq(Expression.get("pid"), Expression.literal(pid)))
+        mainLayers(style).forEach { it.setFilter(Expression.neq(Expression.get("pid"), Expression.literal(pid))) }
         for (n in list) { show(style, f, n); delay(FRAME_MS) }
         while (true) { // sway until released (the job is cancelled by the next tap)
             for (n in swayList) { show(style, f, n); delay(SWAY_MS) }
@@ -120,7 +121,7 @@ object PinAnim {
         val f = selFeature
         if (f != null) for (n in names.reversed()) { show(style, f, n); delay(FRAME_MS - 6) }
         style.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
-        mainLayer(style)?.setFilter(Expression.literal(true))
+        mainLayers(style).forEach { it.setFilter(Expression.literal(true)) }
         (names + swayNames).forEach { runCatching { style.removeImage(it) } }
         names = emptyList(); swayNames = emptyList(); selFeature = null; selectedPid = null
     }
