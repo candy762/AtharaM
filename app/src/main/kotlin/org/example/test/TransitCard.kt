@@ -36,6 +36,7 @@ class TransitUi {
     var focus by mutableStateOf<String?>(null)
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    var status by mutableStateOf("")   // small label on the map: what the terminal search is doing / found
 }
 
 private fun colorOf(hex: String) = Color(AColor.parseColor(hex))

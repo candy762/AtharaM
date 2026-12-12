@@ -13,8 +13,11 @@ What the user sees
 - Tap empty map or Close: route is cleared.
 
 Data (all live from OpenStreetMap via Overpass, same mirrors as `Detail`)
-- Terminals: `amenity=bus_station`, `public_transport=station`+`bus=yes`, `amenity=taxi`, and `amenity=parking`
-  whose NAME mentions tricycle / trike / TODA / jeep / PUJ / UV Express.
+- Terminals: `amenity=bus_station`, `public_transport=station` + bus/share_taxi/minibus=yes, `amenity=taxi`, and
+  anything (e.g. `amenity=parking`) whose NAME mentions tricycle / trike / TODA / jeep / PUJ / UV Express / terminal
+  (buildings, shops and airport terminals excluded).
+- A status label under the search bar says what the search is doing ("Zoom in…", "N terminals in view",
+  "No terminals are mapped in OpenStreetMap here", "Couldn't load terminal data").
 - Type is guessed from name/operator/description keywords; a bare `amenity=taxi` is treated as a tricycle stand.
 - Routes: `type=route` relations with `route=share_taxi|bus|minibus|trolleybus` that have a stop or road within
   120 m of the terminal (`ROUTE_SEARCH_RADIUS_M`). Both directions of one `ref` are merged into one chip.

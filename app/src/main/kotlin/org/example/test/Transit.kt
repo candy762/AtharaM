@@ -191,33 +191,74 @@ object Transit {
     }
 
     // =====================================================================================  terminals
-    /** Loads terminals around the camera. Returns true if new terminals arrived. Call from a coroutine on the main thread. */
-    suspend fun refresh(map: MapLibreMap): Boolean {
-        if (map.cameraPosition.zoom < MIN_ZOOM_FETCH) return false
-        val c = map.cameraPosition.target ?: return false
-        val (cx, cy) = tileOf(c.longitude, c.latitude)
-        var changed = false
-        for (dx in -1..1) for (dy in -1..1) {
-            val key = "$TILE_Z/${cx + dx}/${cy + dy}"
-            val st = tileState[key]
-            if (st == 0L || (st != null && System.currentTimeMillis() - st < RETRY_MS)) continue
-            val res = withContext(Dispatchers.IO) { runCatching { fetchTerminals(tileBBox(cx + dx, cy + dy)) }.getOrNull() }
-            if (res == null) { tileState[key] = System.currentTimeMillis(); continue }
-            tileState[key] = 0L
-            for (t in res) if (terminals.put(t.id, t) == null) changed = true
+    private var job: Job? = null
+    private var dirty = false
+
+    /**
+     * Loads terminals around the camera in its own job, so camera moves never cancel a download
+     * (they just ask for one more pass). Lots and pins are pushed after every tile that arrives.
+     */
+    fun request(scope: CoroutineScope, map: MapLibreMap, ui: TransitUi) {
+        if (job?.isActive == true) { dirty = true; return }
+        job = scope.launch {
+            do {
+                dirty = false
+                try { runOnce(scope, map, ui) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            } while (dirty)
         }
-        return changed
+    }
+
+    private suspend fun runOnce(scope: CoroutineScope, map: MapLibreMap, ui: TransitUi) {
+        val style = map.style ?: return
+        pushLots(style)                       // re-fills the lots after a style reload
+        Detail.setTransitPins(all())
+        val z = map.cameraPosition.zoom
+        if (z < MIN_ZOOM_FETCH) { ui.status = "Zoom in to see jeepney & tricycle terminals"; return }
+        val c = map.cameraPosition.target ?: return
+        val (cx, cy) = tileOf(c.longitude, c.latitude)
+        val now = System.currentTimeMillis()
+        val wanted = ArrayList<Pair<Int, Int>>()
+        for (dx in -1..1) for (dy in -1..1) {
+            val st = tileState["$TILE_Z/${cx + dx}/${cy + dy}"]
+            if (st == 0L || (st != null && now - st < RETRY_MS)) continue
+            wanted.add(Pair(cx + dx, cy + dy))
+        }
+        wanted.sortBy { kotlin.math.abs(it.first - cx) + kotlin.math.abs(it.second - cy) } // centre tile first
+        var failed = false
+        if (wanted.isNotEmpty()) ui.status = "Looking for terminals…"
+        for ((tx, ty) in wanted) {
+            val key = "$TILE_Z/$tx/$ty"
+            val res = withContext(Dispatchers.IO) { runCatching { fetchTerminals(tileBBox(tx, ty)) } }
+            val list = res.getOrNull()
+            if (list == null) { tileState[key] = System.currentTimeMillis(); failed = true; continue }
+            tileState[key] = 0L
+            for (term in list) terminals[term.id] = term
+            pushLots(style)
+            Detail.setTransitPins(all())
+            Detail.request(scope, map, map.cameraPosition.zoom)
+            if (dirty) return // camera moved: start over with the new view
+        }
+        val bounds = map.projection.visibleRegion.latLngBounds
+        val n = terminals.values.count { bounds.contains(LatLng(it.lat, it.lon)) }
+        ui.status = when {
+            n > 0 -> "$n terminal${if (n == 1) "" else "s"} in view"
+            failed -> "Couldn't load terminal data (check your connection)"
+            else -> "No terminals are mapped in OpenStreetMap here"
+        }
     }
 
     private fun terminalQuery(bb: DoubleArray): String {
         val b = "(%.6f,%.6f,%.6f,%.6f)".format(java.util.Locale.US, bb[0], bb[1], bb[2], bb[3])
-        // parking lots only count when their NAME says they are a terminal (airport car parks etc. stay out)
-        val names = "tricycle|trike|TODA|jeep|PUJ|UV Express|UV Exp"
+        // anything whose NAME says jeepney / tricycle / UV / terminal, whatever amenity it carries
+        // (buildings and airport terminals are excluded)
+        val names = "tricycle|trike|TODA|jeep|PUJ|UV Express|UV Exp|terminal"
         return "[out:json][timeout:25];(" +
             "nwr[\"amenity\"=\"bus_station\"]$b;" +
             "nwr[\"public_transport\"=\"station\"][\"bus\"=\"yes\"]$b;" +
+            "nwr[\"public_transport\"=\"station\"][\"share_taxi\"=\"yes\"]$b;" +
+            "nwr[\"public_transport\"=\"station\"][\"minibus\"=\"yes\"]$b;" +
             "nwr[\"amenity\"=\"taxi\"]$b;" +
-            "nwr[\"amenity\"=\"parking\"][\"name\"~\"$names\",i]$b;" +
+            "nwr[\"name\"~\"$names\",i][!\"building\"][!\"aeroway\"][!\"shop\"]$b;" +
             ");out geom;"
     }
 

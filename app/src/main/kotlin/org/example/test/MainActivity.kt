@@ -461,11 +461,7 @@ fun MapScreen() {
     LaunchedEffect(styleVersion, infraTick, indoor) {
         val m = map ?: return@LaunchedEffect
         if (styleVersion == 0 || indoor) return@LaunchedEffect
-        val style = m.style ?: return@LaunchedEffect
-        val changed = Transit.refresh(m)
-        Transit.pushLots(style) // also re-fills the lots after a style reload
-        if (changed) Detail.setTransitPins(Transit.all())
-        Detail.request(scope, m, m.cameraPosition.zoom)
+        Transit.request(scope, m, transitUi)
     }
 
     // --- indoor mode: venue visibility, selected floor, hide outdoor buildings
@@ -638,6 +634,15 @@ fun MapScreen() {
                     ) { Text("L$lv") }
                 }
             }
+        }
+
+        // ---- terminal search status (also tells you when you are zoomed out too far to see lots)
+        if (transitUi.status.isNotEmpty() && !indoor && transitUi.terminal == null) {
+            Surface(
+                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 12.dp, top = 76.dp),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                tonalElevation = 3.dp, shadowElevation = 2.dp,
+            ) { Text(transitUi.status, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium) }
         }
 
         // ---- transit terminal card (route chips, tricycle zone note)
