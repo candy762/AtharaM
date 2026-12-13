@@ -58,9 +58,14 @@ jobs:
         run: ./gradlew :app:fetchOfflineAssets
 
       # ---- jeepney / tricycle / UV terminals + routes from OpenStreetMap, bundled into the APK
-      - name: Week stamp for the transit data cache
+      - name: Week stamp and area for the transit data cache
         id: week
-        run: echo "stamp=$(date +%G-W%V)" >> "$GITHUB_OUTPUT"
+        env:
+          BBOX: ${{ inputs.transit_bbox || '9.0,121.8,12.2,123.6' }}
+        run: |
+          echo "stamp=$(date +%G-W%V)" >> "$GITHUB_OUTPUT"
+          # cache keys cannot contain commas
+          echo "area=$(echo "$BBOX" | tr ',' '_')" >> "$GITHUB_OUTPUT"
 
       - name: Cache transit data
         id: transit-cache
@@ -68,7 +73,7 @@ jobs:
         with:
           path: app/src/main/assets/map/transit
           # refreshed once a week (or when the area changes); an older copy is used if a refresh fails
-          key: transit-data-${{ steps.week.outputs.stamp }}-${{ inputs.transit_bbox || '9.0,121.8,12.2,123.6' }}
+          key: transit-data-${{ steps.week.outputs.stamp }}-${{ steps.week.outputs.area }}
           restore-keys: |
             transit-data-
 
