@@ -5,6 +5,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      transit_bbox:
+        description: 'Area for jeepney/tricycle terminal data: "south,west,north,east", or "all" for the whole Philippines (slow). Default: Western Visayas'
+        required: false
+        default: '9.0,121.8,12.2,123.6'
 
 jobs:
   verify-and-build:
@@ -51,6 +56,40 @@ jobs:
       - name: Fetch offline map libraries
         if: steps.offline-libs.outputs.cache-hit != 'true'
         run: ./gradlew :app:fetchOfflineAssets
+
+      # ---- jeepney / tricycle / UV terminals + routes from OpenStreetMap, bundled into the APK
+      - name: Week stamp for the transit data cache
+        id: week
+        run: echo "stamp=$(date +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache transit data
+        id: transit-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/map/transit
+          # refreshed once a week (or when the area changes); an older copy is used if a refresh fails
+          key: transit-data-${{ steps.week.outputs.stamp }}-${{ inputs.transit_bbox || '9.0,121.8,12.2,123.6' }}
+          restore-keys: |
+            transit-data-
+
+      - name: Download transit terminals and routes (OpenStreetMap)
+        if: steps.transit-cache.outputs.cache-hit != 'true'
+        continue-on-error: true   # never block the build: the app falls back to live Overpass without the file
+        timeout-minutes: 150
+        env:
+          BBOX: ${{ inputs.transit_bbox || '9.0,121.8,12.2,123.6' }}
+        run: |
+          ARGS="--skip-failed"
+          if [ "$BBOX" != "all" ]; then ARGS="$ARGS --bbox $BBOX"; fi
+          python3 tools/fetch_ph_transit.py $ARGS
+
+      - name: Show transit data status
+        run: |
+          if [ -f app/src/main/assets/map/transit/transit_ph.json ]; then
+            ls -lh app/src/main/assets/map/transit/transit_ph.json
+          else
+            echo "::warning::No transit_ph.json - the APK will use live Overpass for terminals."
+          fi
 
       - name: Run Verification & Tests
         run: ./gradlew check

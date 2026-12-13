@@ -313,7 +313,8 @@ fun MapScreen() {
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }
-    val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
+    val transitUi = remember { TransitUi() }
+    var transitDataTick by remember { mutableIntStateOf(0) } // bumps when the bundled terminal file has loaded                           // jeepney / tricycle terminal card + routes
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
 
     var showModels by remember { mutableStateOf(false) }
@@ -458,7 +459,8 @@ fun MapScreen() {
     }
 
     // --- transit terminals (jeepney / tricycle / UV): shaded lots + pins, refreshed when the camera settles
-    LaunchedEffect(styleVersion, infraTick, indoor) {
+    LaunchedEffect(Unit) { if (Transit.loadBundle(context)) transitDataTick++ }
+    LaunchedEffect(styleVersion, infraTick, indoor, transitDataTick) {
         val m = map ?: return@LaunchedEffect
         if (styleVersion == 0 || indoor) return@LaunchedEffect
         Transit.request(scope, m, transitUi)
