@@ -136,6 +136,8 @@ object PinImages {
         val s = paint(Color.WHITE, Paint.Style.STROKE, 3.2f)
         val thin = paint(Color.WHITE, Paint.Style.STROKE, 2.4f)
         c.save(); c.translate(cx, cy)
+        // jeepney / tricycle use the supplied icons (tools/icons, see PinIcons); the vector drawings below are the fallback
+        if ((kind == "jeepney" || kind == "tricycle") && PinIcons.draw(c, kind, 20f)) { c.restore(); return }
         when (kind) {
             "lodging" -> { // bed
                 c.drawRoundRect(-17f, -11f, -13.5f, 10f, 1.5f, 1.5f, f)

@@ -38,3 +38,8 @@ Re-run the script whenever you want fresher OSM data. Data (c) OpenStreetMap con
 the build still succeeds and the app uses live Overpass. Run the workflow manually to choose the area (`all` = Philippines).
 
 CI default area: Western Visayas (bbox 9.0,121.8,12.2,123.6: Panay, Guimaras, Negros Occidental; a rectangle, so it also catches edges of Negros Oriental).
+
+## Pin icons
+Jeepney and tricycle pins use the icons in `tools/icons/` (white, drawn on the coloured pin disc). To change one,
+replace the PNG (dark icon on transparent background) and run `python3 tools/make_pin_icons.py` (needs Pillow); it
+regenerates `PinIcons.kt`. UV and generic terminals still use the built-in vector glyphs.
