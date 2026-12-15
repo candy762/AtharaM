@@ -182,6 +182,26 @@ def cells(b):
         y += CELL
 
 
+def fetch(kind, c, depth=0):
+    """Elements for cell c. If Overpass keeps failing, split the cell in four and retry (up to 2 levels).
+    Returns (elements, failed_cells)."""
+    q = terminal_query if kind == "terminals" else route_query
+    try:
+        return overpass(q(c), tries=3).get("elements", []), []
+    except Exception as ex:
+        if depth >= 2:
+            print(f"   GIVING UP on {kind} cell {c}: {ex}", file=sys.stderr)
+            return [], [(kind, c)]
+        s, w, n, e = c; ms, mw = (s + n) / 2, (w + e) / 2
+        print(f"   splitting {kind} cell {tuple(round(v, 3) for v in c)} into 4 ({ex})", file=sys.stderr)
+        els, bad = [], []
+        for sub in ((s, w, ms, mw), (s, mw, ms, e), (ms, w, n, mw), (ms, mw, n, e)):
+            time.sleep(3)
+            a, b = fetch(kind, sub, depth + 1)
+            els += a; bad += b
+        return els, bad
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bbox", help="south,west,north,east (default: whole Philippines)")
@@ -195,14 +215,12 @@ def main():
     terminals, routes, failed = {}, {}, []
     for i, c in enumerate(todo, 1):
         print(f"[{i}/{len(todo)}] cell {c[0]:.1f},{c[1]:.1f}", flush=True)
-        try:
-            terminals.update(parse_terminals(overpass(terminal_query(c)).get("elements", [])))
-            time.sleep(2)
-            routes.update(parse_routes(overpass(route_query(c)).get("elements", [])))
-            time.sleep(2)
-        except Exception as e:
-            if not a.skip_failed: raise
-            failed.append(c); print(f"   SKIPPED cell {c}: {e}", file=sys.stderr)
+        els, bad = fetch("terminals", c); terminals.update(parse_terminals(els)); failed += bad
+        time.sleep(3)
+        els, bad = fetch("routes", c); routes.update(parse_routes(els)); failed += bad
+        time.sleep(3)
+    if failed and not a.skip_failed:
+        sys.exit(f"{len(failed)} cell(s) failed: {failed}")
     if not terminals:
         sys.exit("No terminals downloaded: not writing a file (the app will fall back to live Overpass).")
     matched = match(terminals, routes)
@@ -219,6 +237,8 @@ def main():
     by = {}
     for t in terminals.values(): by[t["type"]] = by.get(t["type"], 0) + 1
     if failed: print(f"WARNING: {len(failed)} cell(s) failed, data for them is missing: {failed}")
+    withr = sum(1 for t in matched.values() if t)
+    print(f"  route relations downloaded: {len(routes)}; terminals with at least one route: {withr}")
     print(f"Wrote {a.out}  ({kb:.0f} KB)\n  terminals: {len(terminals)} {by}\n  routes kept: {len(used)}")
 
 

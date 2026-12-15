@@ -267,7 +267,7 @@ object Transit {
         job = scope.launch {
             do {
                 dirty = false
-                try { runOnce(scope, map, ui) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                try { runOnce(scope, map, ui) } catch (e: CancellationException) { throw e } catch (ignored: Exception) {}
             } while (dirty)
         }
     }
