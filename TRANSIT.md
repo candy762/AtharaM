@@ -43,3 +43,10 @@ CI default area: Western Visayas (bbox 9.0,121.8,12.2,123.6: Panay, Guimaras, Ne
 Jeepney and tricycle pins use the icons in `tools/icons/` (white, drawn on the coloured pin disc). To change one,
 replace the PNG (dark icon on transparent background) and run `python3 tools/make_pin_icons.py` (needs Pillow); it
 regenerates `PinIcons.kt`. UV and generic terminals still use the built-in vector glyphs.
+
+## Nearest terminal buttons
+Bottom-left: "Nearest jeepney" and "Nearest tricycle". They measure from the CENTRE OF THE SCREEN (camera target), not GPS.
+Tap: the camera flies to that terminal and its card opens (distance from map centre shown). Tap again while a card is
+open (after Close, or via a pin) to get the next nearest. "Jeepney" searches jeepney + generic terminals (many PH
+jeepney terminals are plain amenity=bus_station); "Tricycle" searches tricycle terminals only. Buttons hide while a card is open.
+In live (no bundled file) mode only terminals already loaded around the view are searched.

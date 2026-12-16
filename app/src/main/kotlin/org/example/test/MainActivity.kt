@@ -647,6 +647,15 @@ fun MapScreen() {
             ) { Text(transitUi.status, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium) }
         }
 
+        // ---- find the nearest terminal to the middle of the screen (hidden while a card is open)
+        if (!indoor && transitUi.terminal == null && selected == null) {
+            TransitFinder(
+                onJeepney = { map?.let { Transit.nearest(scope, it, transitUi, setOf(Transit.Type.JEEPNEY, Transit.Type.TERMINAL), "jeepney", cardPadPx) } },
+                onTricycle = { map?.let { Transit.nearest(scope, it, transitUi, setOf(Transit.Type.TRICYCLE), "tricycle", cardPadPx) } },
+                modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(12.dp),
+            )
+        }
+
         // ---- transit terminal card (route chips, tricycle zone note)
         if (transitUi.terminal != null) {
             TransitCard(

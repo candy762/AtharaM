@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,10 +37,11 @@ class TransitUi {
     var focus by mutableStateOf<String?>(null)
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    var distM by mutableStateOf<Int?>(null) // set when the terminal was opened via the "nearest" buttons
     var status by mutableStateOf("")   // small label on the map: what the terminal search is doing / found
 }
 
-private fun colorOf(hex: String) = Color(AColor.parseColor(hex))
+internal fun colorOf(hex: String) = Color(AColor.parseColor(hex))
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,6 +65,7 @@ fun TransitCard(
                         append(t.type.label)
                         if (t.operator.isNotBlank()) append(" · ").append(t.operator)
                         if (t.approx) append(" · lot area approximate")
+                        ui.distM?.let { d -> append(" · ").append(if (d < 1000) "$d m" else "%.1f km".format(d / 1000.0)).append(" from map centre") }
                     }
                     Text(sub, style = MaterialTheme.typography.bodySmall)
                 }
@@ -118,6 +121,21 @@ fun TransitCard(
                     TextButton(onZoom) { Text("Show all") }
                 TextButton(onClose) { Text("Close") }
             }
+        }
+    }
+}
+
+/** "Nearest jeepney" / "Nearest tricycle" shortcuts. They measure from the middle of the screen, not from GPS. */
+@Composable
+fun TransitFinder(onJeepney: () -> Unit, onTricycle: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(onClick = onJeepney) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(colorOf(Transit.Type.JEEPNEY.color)))
+            Text("  Nearest jeepney")
+        }
+        FilledTonalButton(onClick = onTricycle) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(colorOf(Transit.Type.TRICYCLE.color)))
+            Text("  Nearest tricycle")
         }
     }
 }

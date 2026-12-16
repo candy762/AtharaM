@@ -439,7 +439,7 @@ object Transit {
         val t = terminals[id] ?: return
         val style = map.style ?: return
         routeJob?.cancel()
-        ui.terminal = t; ui.routes = emptyList(); ui.focus = null; ui.error = null
+        ui.terminal = t; ui.routes = emptyList(); ui.focus = null; ui.error = null; ui.distM = null
         (style.getLayer(LOT_SEL) as? LineLayer)?.setFilter(Expression.eq(Expression.get("tid"), Expression.literal(t.id)))
 
         if (t.type == Type.TRICYCLE) { // no fixed routes: show the service zone
@@ -478,6 +478,39 @@ object Transit {
         }
     }
 
+    /**
+     * Finds the terminal of one of [types] that is closest to the CENTRE OF THE SCREEN (the camera target, not the
+     * user's GPS position), flies there and opens it like a pin tap. If a terminal is already open, that one is
+     * skipped, so pressing again walks outwards to the next nearest. Returns false (and says why in the status label)
+     * when nothing suitable is loaded.
+     */
+    fun nearest(scope: CoroutineScope, map: MapLibreMap, ui: TransitUi, types: Set<Type>, label: String, padBottomPx: Int): Boolean {
+        val c = map.cameraPosition.target ?: return false
+        val skip = ui.terminal?.id
+        var best: Terminal? = null; var bestD = Double.MAX_VALUE
+        for (t in terminals.values) {
+            if (t.type !in types || t.id == skip) continue
+            val d = distM(c.latitude, c.longitude, t.lat, t.lon)
+            if (d < bestD) { bestD = d; best = t }
+        }
+        val t = best
+        if (t == null) {
+            ui.status = if (!hasBundle && map.cameraPosition.zoom < MIN_ZOOM_FETCH) "Zoom in to a town first, then try again"
+                        else "No $label terminals found near this part of the map"
+            return false
+        }
+        map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(t.lat, t.lon), maxOf(map.cameraPosition.zoom, 16.5)), 700)
+        select(scope, map, ui, t.id, padBottomPx)
+        ui.distM = bestD.toInt()
+        return true
+    }
+
+    private fun distM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val dx = (lon2 - lon1) * 111_320.0 * cos(Math.toRadians((lat1 + lat2) / 2))
+        val dy = (lat2 - lat1) * 110_574.0
+        return kotlin.math.hypot(dx, dy)
+    }
+
     /** Highlights one route (others dim). Pass null to show all equally. */
     fun focus(map: MapLibreMap, ui: TransitUi, key: String?) {
         ui.focus = key
@@ -494,7 +527,7 @@ object Transit {
 
     fun clear(map: MapLibreMap, ui: TransitUi) {
         routeJob?.cancel(); activeRoutes = emptyList()
-        ui.terminal = null; ui.routes = emptyList(); ui.focus = null; ui.loading = false; ui.error = null
+        ui.terminal = null; ui.routes = emptyList(); ui.focus = null; ui.loading = false; ui.error = null; ui.distM = null
         val style = map.style ?: return
         style.getSourceAs<GeoJsonSource>(ROUTE_SRC)?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
         (style.getLayer(LOT_SEL) as? LineLayer)?.setFilter(Expression.eq(Expression.get("tid"), Expression.literal("")))

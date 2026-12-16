@@ -10,6 +10,11 @@ on:
         description: 'Area for jeepney/tricycle terminal data: "south,west,north,east", or "all" for the whole Philippines (slow). Default: Western Visayas'
         required: false
         default: '9.0,121.8,12.2,123.6'
+      data_only:
+        description: 'Only download the terminal data and publish it as a downloadable artifact (skip tests and the APK build)'
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   verify-and-build:
@@ -96,13 +101,28 @@ jobs:
             echo "::warning::No transit_ph.json - the APK will use live Overpass for terminals."
           fi
 
+      # Uploaded BEFORE the build, so you can download the file even if a later step fails.
+      # Download "transit-data" from the run page, unzip it and put transit_ph.json into
+      #   app/src/main/assets/map/transit/transit_ph.json
+      - name: Upload transit data (downloadable JSON)
+        if: hashFiles('app/src/main/assets/map/transit/transit_ph.json') != ''
+        uses: actions/upload-artifact@v5
+        with:
+          name: transit-data
+          path: app/src/main/assets/map/transit/transit_ph.json
+          retention-days: 30
+          if-no-files-found: warn
+
       - name: Run Verification & Tests
+        if: ${{ !inputs.data_only }}
         run: ./gradlew check
 
       - name: Assemble Debug APK
+        if: ${{ !inputs.data_only }}
         run: ./gradlew assembleDebug
 
       - name: Upload Debug APK
+        if: ${{ !inputs.data_only }}
         uses: actions/upload-artifact@v5
         with:
           name: app-debug
@@ -110,7 +130,7 @@ jobs:
           if-no-files-found: error
 
       - name: Archive Reports & Logs
-        if: always()
+        if: ${{ always() && !inputs.data_only }}
         uses: actions/upload-artifact@v5
         with:
           name: verification-reports-and-logs
