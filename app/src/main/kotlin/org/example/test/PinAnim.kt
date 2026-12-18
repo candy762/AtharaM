@@ -38,7 +38,7 @@ object PinAnim {
 
     /** Called from Detail.addLayers whenever a style (re)loads. */
     fun add(style: Style) {
-        selectedPid = null; names = emptyList(); selFeature = null; savedFilters = emptyMap()
+        selectedPid = null; names = emptyList(); selFeature = null
         if (style.getSource(SRC) == null)
             style.addSource(GeoJsonSource(SRC, FeatureCollection.fromFeatures(emptyList<Feature>())))
         if (style.getLayer(LAYER) == null)
@@ -88,21 +88,17 @@ object PinAnim {
     }
 
     // the style's own place pins are hidden one at a time while their selected copy is shown
-    private var savedFilters: Map<String, Expression?> = emptyMap()
-
     private fun hideBasemapPin(style: Style, f: Feature) {
         val hide = f.getStringProperty("poiid")?.let { Expression.neq(Expression.toString(Expression.id()), Expression.literal(it)) }
             ?: f.getStringProperty("poiname")?.let { Expression.neq(Expression.get("name"), Expression.literal(it)) }
             ?: return
-        val layers = PoiPins.layers(style)
-        savedFilters = layers.associate { it.id to it.filter }
-        for (l in layers) { val o = l.filter; l.setFilter(if (o != null) Expression.all(o, hide) else hide) }
+        for (l in PoiPins.layers(style)) {
+            val o = PoiFilter.filterFor(l.id)   // the style's own filter, narrowed by the active category filter
+            l.setFilter(if (o != null) Expression.all(o, hide) else hide)
+        }
     }
 
-    private fun restoreBasemapPins(style: Style) {
-        for (l in PoiPins.layers(style)) if (savedFilters.containsKey(l.id)) l.setFilter(savedFilters[l.id] ?: Expression.literal(true))
-        savedFilters = emptyMap()
-    }
+    private fun restoreBasemapPins(style: Style) = PoiFilter.apply(style)
 
     private fun mainLayers(style: Style) =
         listOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL).mapNotNull { style.getLayer(it) as? SymbolLayer }
@@ -127,7 +123,7 @@ object PinAnim {
         }
         val list = frames.mapIndexed { i, b -> "pinsel-$g-$i".also { n -> style.addImage(n, b) } }
         names = list; selFeature = f; selectedPid = pid
-        mainLayers(style).forEach { it.setFilter(Expression.neq(Expression.get("pid"), Expression.literal(pid))) }
+        mainLayers(style).forEach { it.setFilter(Expression.all(PoiFilter.mainFilter(), Expression.neq(Expression.get("pid"), Expression.literal(pid)))) }
         hideBasemapPin(style, f)
         for (n in list) { show(style, f, n); delay(FRAME_MS) }
         // the last frame stays on screen until the pin is tapped again or the empty map is tapped
@@ -137,7 +133,7 @@ object PinAnim {
         val f = selFeature
         if (f != null) for (n in names.reversed()) { show(style, f, n); delay(FRAME_MS - 6) }
         style.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
-        mainLayers(style).forEach { it.setFilter(Expression.literal(true)) }
+        mainLayers(style).forEach { it.setFilter(PoiFilter.mainFilter()) }
         restoreBasemapPins(style)
         names.forEach { runCatching { style.removeImage(it) } }
         names = emptyList(); selFeature = null; selectedPid = null

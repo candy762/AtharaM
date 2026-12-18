@@ -311,7 +311,7 @@ object PinSymbols {
 object PoiPins {
     /** OpenMapTiles poi `class` values per pin category (each value in exactly one category). */
     val CLASSES: Map<String, List<String>> = linkedMapOf(
-        "lodging" to listOf("lodging", "hotel", "hostel", "motel", "guest_house"),
+        "lodging" to listOf("lodging", "hotel", "hostel", "motel", "guest_house", "campsite", "camp_site", "caravan_site", "chalet", "apartments", "apartment", "holiday_home", "villa", "resort"),
         "food" to listOf("restaurant", "fast_food", "cafe", "food", "bakery", "ice_cream", "food_court"),
         "bar" to listOf("bar", "pub", "beer", "alcohol_shop", "nightclub", "biergarten"),
         "shop" to listOf("shop", "grocery", "department_store", "clothing_store", "jewelry", "florist", "convenience",
@@ -319,7 +319,7 @@ object PoiPins {
             "optician", "bookstore", "gift"),
         "parking" to listOf("parking", "bicycle_parking"),
         "park" to listOf("park", "playground", "garden", "pitch", "stadium", "swimming", "golf", "sports_centre",
-            "fitness_centre", "dog_park", "zoo", "campsite", "picnic_site"),
+            "fitness_centre", "dog_park", "zoo", "picnic_site"),
         "health" to listOf("hospital", "pharmacy", "doctor", "dentist", "veterinary", "clinic"),
         "transit" to listOf("bus", "railway", "subway", "tram_stop", "ferry_terminal", "airport", "aerialway", "harbor",
             "bus_station", "bus_stop", "station"),

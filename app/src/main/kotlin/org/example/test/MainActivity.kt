@@ -313,6 +313,7 @@ fun MapScreen() {
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }
+    val filterUi = remember { FilterUi(PoiFilter.active) }             // Stay & Accommodation filter pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
 
@@ -562,6 +563,12 @@ fun MapScreen() {
                     unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                 ),
             )
+            FilterBar(filterUi, onChange = {
+                map?.let { m ->
+                    m.style?.let { PoiFilter.set(it, filterUi.selected) }
+                    PinAnim.onTap(scope, m, null) // drop any selected pin: it may have just been filtered out
+                }
+            })
             if (hits.isNotEmpty() || searchError != null) {
                 Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                     searchError?.let { Text(it, Modifier.padding(12.dp)) }
@@ -634,15 +641,6 @@ fun MapScreen() {
                     ) { Text("L$lv") }
                 }
             }
-        }
-
-        // ---- terminal search status (also tells you when you are zoomed out too far to see lots)
-        if (transitUi.status.isNotEmpty() && !indoor && transitUi.terminal == null) {
-            Surface(
-                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 12.dp, top = 76.dp),
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-                tonalElevation = 3.dp, shadowElevation = 2.dp,
-            ) { Text(transitUi.status, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium) }
         }
 
         // ---- transit terminal card (route chips, tricycle zone note)

@@ -213,7 +213,7 @@ object Transit {
         pushLots(style)                       // re-fills the lots after a style reload
         Detail.setTransitPins(all())
         val z = map.cameraPosition.zoom
-        if (z < MIN_ZOOM_FETCH) { ui.status = "Zoom in to see jeepney & tricycle terminals"; return }
+        if (z < MIN_ZOOM_FETCH) return
         val c = map.cameraPosition.target ?: return
         val (cx, cy) = tileOf(c.longitude, c.latitude)
         val now = System.currentTimeMillis()
@@ -224,26 +224,17 @@ object Transit {
             wanted.add(Pair(cx + dx, cy + dy))
         }
         wanted.sortBy { kotlin.math.abs(it.first - cx) + kotlin.math.abs(it.second - cy) } // centre tile first
-        var failed = false
-        if (wanted.isNotEmpty()) ui.status = "Looking for terminals…"
         for ((tx, ty) in wanted) {
             val key = "$TILE_Z/$tx/$ty"
             val res = withContext(Dispatchers.IO) { runCatching { fetchTerminals(tileBBox(tx, ty)) } }
             val list = res.getOrNull()
-            if (list == null) { tileState[key] = System.currentTimeMillis(); failed = true; continue }
+            if (list == null) { tileState[key] = System.currentTimeMillis(); continue }
             tileState[key] = 0L
             for (term in list) terminals[term.id] = term
             pushLots(style)
             Detail.setTransitPins(all())
             Detail.request(scope, map, map.cameraPosition.zoom)
             if (dirty) return // camera moved: start over with the new view
-        }
-        val bounds = map.projection.visibleRegion.latLngBounds
-        val n = terminals.values.count { bounds.contains(LatLng(it.lat, it.lon)) }
-        ui.status = when {
-            n > 0 -> "$n terminal${if (n == 1) "" else "s"} in view"
-            failed -> "Couldn't load terminal data (check your connection)"
-            else -> "No terminals are mapped in OpenStreetMap here"
         }
     }
 
