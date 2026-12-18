@@ -313,7 +313,7 @@ fun MapScreen() {
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }
-    val filterUi = remember { FilterUi(PoiFilter.active) }             // Stay & Accommodation filter pills
+    val filterUi = remember { FilterUi(PoiFilter.groups, PoiFilter.options) }             // category dropdown + option pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
 
@@ -565,7 +565,7 @@ fun MapScreen() {
             )
             FilterBar(filterUi, onChange = {
                 map?.let { m ->
-                    m.style?.let { PoiFilter.set(it, filterUi.selected) }
+                    m.style?.let { PoiFilter.set(it, filterUi.groups, filterUi.options) }
                     PinAnim.onTap(scope, m, null) // drop any selected pin: it may have just been filtered out
                 }
             })
