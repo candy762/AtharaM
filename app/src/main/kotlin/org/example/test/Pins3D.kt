@@ -196,7 +196,7 @@ object Detail {
         // 3. image pins (shaded 3D look, category glyph) on top of everything
         PinSymbols.add(style)
         PinAnim.add(style)                 // select overlay for the image pins
-        PoiFilter.onStyleLoaded(style)     // re-applies the Stay & Accommodation filter after a style (re)load
+        PoiFilter.onStyleLoaded(style)     // re-applies the picked category pills after a style (re)load
         pushedStyle = null // force data to be pushed into the (new) sources on the next refresh
     }
 
