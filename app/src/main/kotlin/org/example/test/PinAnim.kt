@@ -56,7 +56,7 @@ object PinAnim {
         val cls = f.getStringProperty("class") ?: return null       // a place (POI) pin of the basemap
         val g = f.geometry() as? Point ?: return null
         val name = f.getStringProperty("name") ?: ""
-        val cat = PoiPins.cat(cls)
+        val cat = PoiPins.cat(cls, name)
         val id = f.id()
         return Feature.fromGeometry(Point.fromLngLat(g.longitude(), g.latitude())).also {
             it.addStringProperty("pid", "poi:" + (id ?: name))
