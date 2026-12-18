@@ -3,9 +3,7 @@ package org.example.test
 import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
-import android.graphics.Camera
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -23,12 +21,14 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 
-/** Category -> colour of the pin's centre disc (and of its label). */
+/** Category -> colour of the pin (body gradient hue, glyph ink and label). */
 object PinCats {
+    /** Default pin colour (royal blue: light cyan -> royal gradient). Used for "other" and as the fallback. */
+    const val DEFAULT = "#2563EB"
     val COLOR = linkedMapOf(
         "lodging" to "#E91E8C", "food" to "#F57C00", "bar" to "#D81B60", "shop" to "#5C6BC0",
         "parking" to "#1E88E5", "park" to "#43A047", "health" to "#E53935", "transit" to "#00897B",
-        "school" to "#FB8C00", "civic" to "#546E7A", "other" to "#78909C",
+        "school" to "#FB8C00", "civic" to "#546E7A", "other" to DEFAULT,
         "entrance_main" to "#2F9E44", "entrance_service" to "#F59F00", "entrance_emergency" to "#E03131",
         "entrance_exit" to "#868E96", "entrance_yes" to "#1971C2", "entrance_parking" to "#364FC7",
         "drop" to "#E53935",
@@ -42,102 +42,123 @@ object PinCats {
 }
 
 /**
- * The reference look: a light teardrop pin with a coloured centre disc carrying a white category glyph.
- * Native MapLibre can't tilt a textured model, so the "3D" is baked into the image (body gradient,
- * bevel highlight, domed centre disc, drop shadow) and the pin always faces the camera.
- * Drawn once per category at runtime (no PNG assets). 3x resolution, registered with density 480.
+ * Modern minimalist pin: rounded teardrop with a vertical gradient (default: light cyan -> royal blue; every other
+ * category keeps its own hue, graded the same way), a clean white centre disc carrying the category glyph in the
+ * category's ink colour, and a soft elevation shadow. Drawn once per category at runtime (no PNG assets) at 3x
+ * (density 480): 40 x 48 dp at icon-size 1.0, which [PinSymbols.sizeBase] scales for the zoom level.
+ *
+ * Selected state: [makeSelected] bakes a scale-up and a blue highlight ring into the frame, so the map keeps full
+ * control of placement and the tip stays planted on its spot.
  */
 object PinImages {
-    private const val W = 102
-    private const val H = 128
+    private const val W = 120
+    private const val H = 144
+    private const val CX = 60f
+    private const val CY = 52f        // centre of the round head
+    private const val R = 46f         // head radius
+    private const val TIP_Y = 132f    // 12 px of room under the tip for the shadow
+    private const val DISC_R = 29f
+
+    /** Selected frames: same tip-to-bottom margin as the normal pin, extra room on the sides/top for scale + ring. */
+    private const val SEL_PAD_X = 22
+    private const val SEL_PAD_TOP = 28
+    const val SEL_SCALE = 1.16f
+
+    private class Tones(val top: Int, val mid: Int, val bottom: Int, val ink: Int)
+
+    private fun tones(color: Int): Tones =
+        if (color == Color.parseColor(PinCats.DEFAULT))
+            Tones(0xFF7DE8FF.toInt(), 0xFF2F8CFF.toInt(), 0xFF1B3FD0.toInt(), 0xFF1D4ED8.toInt()) // light cyan -> royal blue
+        else Tones(
+            ColorUtils.blendARGB(color, Color.WHITE, 0.45f), color,
+            ColorUtils.blendARGB(color, Color.BLACK, 0.32f), ColorUtils.blendARGB(color, Color.BLACK, 0.15f))
 
     private fun paint(color: Int, style: Paint.Style = Paint.Style.FILL, width: Float = 0f) =
         Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.style = style; strokeWidth = width
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
 
-    private fun teardrop(cx: Float, cy: Float, r: Float, tipY: Float): Path {
+    /** Round head, sides that leave the circle tangentially, and a softly rounded tip. */
+    private fun teardrop(): Path {
         val a = Math.toRadians(125.0)
-        val px = (r * Math.cos(a)).toFloat(); val py = (r * Math.sin(a)).toFloat()
-        val p1x = cx + px; val p2x = cx - px; val py1 = cy + py
+        val px = (R * Math.cos(a)).toFloat(); val py = (R * Math.sin(a)).toFloat()
+        val lx = CX + px; val rx = CX - px; val y = CY + py   // lower-left / lower-right tangent points
         return Path().apply {
-            moveTo(p1x, py1)
-            arcTo(RectF(cx - r, cy - r, cx + r, cy + r), 125f, 290f) // round head, ends at (p2x, py1)
-            quadTo(p2x - 2f, tipY - 20f, cx, tipY)
-            quadTo(p1x + 2f, tipY - 20f, p1x, py1)
+            moveTo(lx, y)
+            arcTo(RectF(CX - R, CY - R, CX + R, CY + R), 125f, 290f)  // ends at (rx, y)
+            cubicTo(rx - 14.7f, y + 10.3f, CX + 5f, TIP_Y - 4f, CX, TIP_Y)
+            cubicTo(CX - 5f, TIP_Y - 4f, lx + 14.7f, y + 10.3f, lx, y)
             close()
         }
     }
 
+    private fun drawPin(c: Canvas, color: Int, glyph: String) {
+        val t = tones(color)
+        val body = teardrop()
+
+        // elevation: tight contact shadow at the tip + soft ambient shadow below the body
+        c.drawOval(RectF(CX - 15f, TIP_Y - 3f, CX + 15f, TIP_Y + 5f),
+            paint(0x59101828).apply { maskFilter = BlurMaskFilter(3.5f, BlurMaskFilter.Blur.NORMAL) })
+        c.save(); c.translate(0f, 5f)
+        c.drawPath(body, paint(ColorUtils.setAlphaComponent(t.bottom, 0x66)).apply {
+            maskFilter = BlurMaskFilter(7f, BlurMaskFilter.Blur.NORMAL) })
+        c.restore()
+
+        // body: light top -> deep bottom
+        c.drawPath(body, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(CX, CY - R, CX, TIP_Y, intArrayOf(t.top, t.mid, t.bottom),
+                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP) })
+        // soft sheen, upper left of the head
+        c.save(); c.clipPath(body)
+        c.drawCircle(CX - R * 0.35f, CY - R * 0.55f, R * 0.95f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(CX - R * 0.35f, CY - R * 0.55f, R * 0.95f, 0x59FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP) })
+        c.restore()
+        c.drawPath(body, paint(ColorUtils.setAlphaComponent(t.bottom, 0x99), Paint.Style.STROKE, 1.6f)) // crisp edge
+
+        // centre disc: clean white, barely-there lift
+        c.drawCircle(CX, CY + 2f, DISC_R, paint(ColorUtils.setAlphaComponent(t.bottom, 0x55)).apply {
+            maskFilter = BlurMaskFilter(3f, BlurMaskFilter.Blur.NORMAL) })
+        c.drawCircle(CX, CY, DISC_R, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(CX, CY - DISC_R, CX, CY + DISC_R, 0xFFFFFFFF.toInt(), 0xFFEDF2F7.toInt(), Shader.TileMode.CLAMP) })
+
+        drawGlyph(c, glyph, CX, CY, Color.WHITE, t.ink)
+    }
+
     fun make(color: Int, glyph: String): Bitmap {
         val bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
-        bmp.density = 480 // pixel ratio 3 -> drawn ~34 x 43 dp
-        val c = Canvas(bmp)
-        val cx = W / 2f; val cy = 46f; val r = 40f; val tipY = 121f
-        val body = teardrop(cx, cy, r, tipY)
-
-        // ground shadow under the tip
-        c.drawOval(RectF(cx - 20f, tipY - 4f, cx + 20f, tipY + 6f),
-            paint(0x70000000).apply { maskFilter = BlurMaskFilter(4f, BlurMaskFilter.Blur.NORMAL) })
-
-        // light body: soft top-left to bottom-right gradient
-        c.drawPath(body, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(cx - r, cy - r, cx + r * 0.9f, tipY,
-                intArrayOf(0xFFFFFFFF.toInt(), 0xFFF2F5F7.toInt(), 0xFFC4CDD4.toInt()),
-                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-        })
-        c.drawPath(body, paint(0xFFA9B4BD.toInt(), Paint.Style.STROKE, 2.2f)) // crisp rim
-        // bevel: bright highlight along the upper-left edge, faint shade along the lower-right
-        c.drawArc(RectF(cx - r + 4f, cy - r + 4f, cx + r - 4f, cy + r - 4f), 195f, 75f, false,
-            paint(0xE6FFFFFF.toInt(), Paint.Style.STROKE, 3.2f))
-        c.drawArc(RectF(cx - r + 3f, cy - r + 3f, cx + r - 3f, cy + r - 3f), 15f, 70f, false,
-            paint(0x33000000, Paint.Style.STROKE, 3f))
-
-        // centre disc: domed (lit from the top-left), with a soft drop shadow and a white ring
-        val dr = 29f
-        c.drawCircle(cx, cy + 2.5f, dr + 1.5f,
-            paint(0x55000000).apply { maskFilter = BlurMaskFilter(3.5f, BlurMaskFilter.Blur.NORMAL) })
-        c.drawCircle(cx, cy, dr, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(cx - dr * 0.35f, cy - dr * 0.45f, dr * 1.6f,
-                intArrayOf(ColorUtils.blendARGB(color, Color.WHITE, 0.38f), color, ColorUtils.blendARGB(color, Color.BLACK, 0.28f)),
-                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-        })
-        c.drawCircle(cx, cy, dr, paint(0xFFFFFFFF.toInt(), Paint.Style.STROKE, 2.4f))
-
-        drawGlyph(c, glyph, cx, cy, color)
+        bmp.density = 480 // pixel ratio 3 -> 40 x 48 dp
+        drawPin(Canvas(bmp), color, glyph)
         return bmp
     }
 
-    const val PAD_TOP = 26 // extra transparent rows above a tilted frame (the head swings up and out)
-
     /**
-     * A perspective-tilted copy of a pin image, hinged at the tip so the pin stays planted on its spot.
-     * [rx] leans it back/forward, [ry] turns it sideways (degrees), [lift] raises the head a few px.
-     * Same width, [PAD_TOP] rows taller, same bottom edge, so it replaces the flat pin one-to-one
-     * when anchored at the bottom.
+     * One frame of the select animation. [t] 0 = resting pin, 1 = fully selected (scaled up by [SEL_SCALE] with the
+     * highlight ring); values slightly above 1 (spring overshoot) enlarge it a touch more. Scaled about the tip,
+     * and the bottom edge matches [make], so anchoring at the bottom keeps the tip on the place.
      */
-    fun tilted(src: Bitmap, rx: Float, ry: Float, lift: Float): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height + PAD_TOP, Bitmap.Config.ARGB_8888)
-        out.density = src.density
-        val cam = Camera()
-        cam.setLocation(0f, 0f, -14f) // softer perspective than the default
-        cam.rotateX(rx); cam.rotateY(ry)
-        val m = Matrix()
-        cam.getMatrix(m)
-        val px = src.width / 2f; val py = 121f // the tip
-        m.preTranslate(-px, -py)
-        m.postTranslate(px, py + PAD_TOP - lift)
-        Canvas(out).drawBitmap(src, m, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-        return out
+    fun makeSelected(color: Int, glyph: String, t: Float): Bitmap {
+        val bmp = Bitmap.createBitmap(W + 2 * SEL_PAD_X, H + SEL_PAD_TOP, Bitmap.Config.ARGB_8888)
+        bmp.density = 480
+        val c = Canvas(bmp)
+        c.translate(SEL_PAD_X.toFloat(), SEL_PAD_TOP.toFloat())
+        c.scale(1f + (SEL_SCALE - 1f) * t, 1f + (SEL_SCALE - 1f) * t, CX, TIP_Y)
+        val tn = tones(color)
+        val a = t.coerceIn(0f, 1f)
+        fun al(col: Int, max: Int) = ColorUtils.setAlphaComponent(col, (max * a).toInt())
+        val body = teardrop()
+        // highlight ring: a soft outer glow + a brighter inner band hugging the silhouette, and a ring on the ground
+        c.drawOval(RectF(CX - 25f, TIP_Y - 6f, CX + 25f, TIP_Y + 6f), paint(al(tn.mid, 0x99), Paint.Style.STROKE, 2.5f))
+        c.drawPath(body, paint(al(tn.mid, 0x2E), Paint.Style.STROKE, 18f))
+        c.drawPath(body, paint(al(tn.top, 0x80), Paint.Style.STROKE, 8f))
+        drawPin(c, color, glyph)
+        return bmp
     }
 
-    // ---- white glyphs, drawn inside a ~28 x 28 box centred on the disc
-    private fun drawGlyph(c: Canvas, kind: String, cx: Float, cy: Float, bg: Int) {
-        val f = paint(Color.WHITE)
-        val s = paint(Color.WHITE, Paint.Style.STROKE, 3.2f)
-        val thin = paint(Color.WHITE, Paint.Style.STROKE, 2.4f)
+    // ---- glyphs in the category ink colour, drawn inside a ~28 x 28 box centred on the white disc
+    private fun drawGlyph(c: Canvas, kind: String, cx: Float, cy: Float, bg: Int, fg: Int) {
+        val f = paint(fg)
+        val s = paint(fg, Paint.Style.STROKE, 3.2f)
+        val thin = paint(fg, Paint.Style.STROKE, 2.4f)
         c.save(); c.translate(cx, cy)
-        // jeepney / tricycle use the supplied icons (tools/icons, see PinIcons); the vector drawings below are the fallback
-        if ((kind == "jeepney" || kind == "tricycle") && PinIcons.draw(c, kind, 20f)) { c.restore(); return }
         when (kind) {
             "lodging" -> { // bed
                 c.drawRoundRect(-17f, -11f, -13.5f, 10f, 1.5f, 1.5f, f)
@@ -163,7 +184,7 @@ object PinImages {
             }
             "parking" -> {
                 val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE; textSize = 34f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+                    color = fg; textSize = 34f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
                 c.drawText("P", 0f, 12f, tp)
             }
             "park" -> { // tree
@@ -262,9 +283,9 @@ object PinSymbols {
             textHaloWidth(1.6f),
         )
 
-    /** On-screen size by zoom, shared by every pin layer so a tilted pin matches the one it replaces. */
+    /** On-screen size by zoom, shared by every pin layer so the selected pin matches the one it replaces. */
     fun sizeBase(): Expression = Expression.interpolate(Expression.linear(), Expression.zoom(),
-        Expression.stop(14, 0.55f), Expression.stop(19, 0.9f))
+        Expression.stop(14, 0.8f), Expression.stop(19, 1f))
 
     fun add(style: Style) {
         PinCats.COLOR.forEach { (cat, hex) ->
@@ -321,7 +342,7 @@ object PoiPins {
 
     fun restyle(style: Style) {
         val image = byClass { "pin-$it" }
-        val color = Expression.toColor(byClass { PinCats.COLOR[it] ?: "#78909C" })
+        val color = Expression.toColor(byClass { PinCats.COLOR[it] ?: PinCats.DEFAULT })
         for (l in layers(style)) l.setProperties(
             iconImage(image),
             iconAnchor(Property.ICON_ANCHOR_BOTTOM), // the tip sits on the place; the name stays just below it

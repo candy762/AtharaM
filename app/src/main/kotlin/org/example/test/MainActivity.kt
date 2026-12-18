@@ -313,8 +313,7 @@ fun MapScreen() {
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }
-    val transitUi = remember { TransitUi() }
-    var transitDataTick by remember { mutableIntStateOf(0) } // bumps when the bundled terminal file has loaded                           // jeepney / tricycle terminal card + routes
+    val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
 
     var showModels by remember { mutableStateOf(false) }
@@ -459,8 +458,7 @@ fun MapScreen() {
     }
 
     // --- transit terminals (jeepney / tricycle / UV): shaded lots + pins, refreshed when the camera settles
-    LaunchedEffect(Unit) { if (Transit.loadBundle(context)) transitDataTick++ }
-    LaunchedEffect(styleVersion, infraTick, indoor, transitDataTick) {
+    LaunchedEffect(styleVersion, infraTick, indoor) {
         val m = map ?: return@LaunchedEffect
         if (styleVersion == 0 || indoor) return@LaunchedEffect
         Transit.request(scope, m, transitUi)
@@ -645,15 +643,6 @@ fun MapScreen() {
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
                 tonalElevation = 3.dp, shadowElevation = 2.dp,
             ) { Text(transitUi.status, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium) }
-        }
-
-        // ---- find the nearest terminal to the middle of the screen (hidden while a card is open)
-        if (!indoor && transitUi.terminal == null && selected == null) {
-            TransitFinder(
-                onJeepney = { map?.let { Transit.nearest(scope, it, transitUi, setOf(Transit.Type.JEEPNEY, Transit.Type.TERMINAL), "jeepney", cardPadPx) } },
-                onTricycle = { map?.let { Transit.nearest(scope, it, transitUi, setOf(Transit.Type.TRICYCLE), "tricycle", cardPadPx) } },
-                modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(12.dp),
-            )
         }
 
         // ---- transit terminal card (route chips, tricycle zone note)

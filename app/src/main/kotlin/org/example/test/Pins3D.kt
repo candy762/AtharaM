@@ -268,7 +268,7 @@ object Detail {
             for (p in all) out.add(Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).also {
                 it.addStringProperty("cat", p.cat)
                 it.addStringProperty("name", p.name)
-                it.addStringProperty("color", PinCats.COLOR[p.cat] ?: "#78909C")
+                it.addStringProperty("color", PinCats.COLOR[p.cat] ?: PinCats.DEFAULT)
                 it.addStringProperty("pid", p.key)
                 it.addNumberProperty("sc", p.scale)
                 it.addNumberProperty("prio", p.prio) // lower = placed first when pins crowd each other

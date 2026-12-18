@@ -1,6 +1,5 @@
 package org.example.test
 
-import android.content.Context
 import android.graphics.Color as AColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -195,69 +194,6 @@ object Transit {
     private var job: Job? = null
     private var dirty = false
 
-    // ---- bundled data (assets/map/transit/transit_ph.json, made by tools/fetch_ph_transit.py)
-    private val bundled = HashMap<String, List<Route>>() // terminal id -> its routes, grouped and coloured
-    var hasBundle = false; private set
-    private const val BUNDLE_ASSET = "map/transit/transit_ph.json"
-
-    private class Bundle(val terminals: List<Terminal>, val routes: Map<String, List<Route>>)
-
-    /** Loads the bundled file if the app ships one. Returns true when terminals are now available offline. */
-    suspend fun loadBundle(context: Context): Boolean {
-        if (hasBundle) return true
-        val b = withContext(Dispatchers.IO) { runCatching { parseBundle(context) }.getOrNull() } ?: return false
-        for (t in b.terminals) terminals[t.id] = t
-        bundled.putAll(b.routes)
-        hasBundle = terminals.isNotEmpty()
-        pushedCount = -1
-        return hasBundle
-    }
-
-    private fun pairs(a: JSONArray): List<Point> =
-        (0 until a.length()).map { val p = a.getJSONArray(it); Point.fromLngLat(p.getDouble(0), p.getDouble(1)) }
-
-    private fun parseBundle(context: Context): Bundle? {
-        val text = try { context.assets.open(BUNDLE_ASSET).bufferedReader().use { it.readText() } }
-            catch (e: java.io.IOException) { return null }
-        val root = JSONObject(text)
-        class Raw(val ref: String, val name: String, val from: String, val to: String, val lines: List<List<Point>>, val stops: List<Point>)
-        val raw = HashMap<String, Raw>()
-        val rs = root.optJSONArray("routes") ?: JSONArray()
-        for (i in 0 until rs.length()) {
-            val o = rs.getJSONObject(i)
-            val ls = o.getJSONArray("lines"); val st = o.optJSONArray("stops") ?: JSONArray()
-            raw[o.getString("id")] = Raw(o.optString("ref"), o.optString("name"), o.optString("from"), o.optString("to"),
-                (0 until ls.length()).map { pairs(ls.getJSONArray(it)) }, pairs(st))
-        }
-        val terms = ArrayList<Terminal>(); val routes = HashMap<String, List<Route>>()
-        val ts = root.getJSONArray("terminals")
-        for (i in 0 until ts.length()) {
-            val o = ts.getJSONObject(i)
-            val type = Type.values().firstOrNull { it.cat == o.optString("type") } ?: Type.TERMINAL
-            val lat = o.getDouble("lat"); val lon = o.getDouble("lon")
-            val lotArr = o.optJSONArray("lot")
-            val name = o.optString("name").ifBlank { type.label }
-            val id = o.getString("id")
-            terms.add(Terminal(id, name, type, lat, lon,
-                if (lotArr != null) pairs(lotArr) else circle(lat, lon, POINT_LOT_RADIUS_M, 20),
-                lotArr == null, o.optString("operator")))
-            // both directions / variants of one ref become one chip
-            val ids = o.optJSONArray("routes") ?: continue
-            val groups = LinkedHashMap<String, MutableList<Raw>>()
-            for (k in 0 until ids.length()) {
-                val r = raw[ids.getString(k)] ?: continue
-                groups.getOrPut(r.ref.ifBlank { r.name }.ifBlank { ids.getString(k) }) { ArrayList() }.add(r)
-            }
-            routes[id] = groups.entries.mapIndexed { idx, (key, rs2) ->
-                Route(key, rs2.first().ref, rs2.firstNotNullOfOrNull { it.name.ifBlank { null } } ?: "",
-                    rs2.firstNotNullOfOrNull { it.from.ifBlank { null } } ?: "",
-                    rs2.firstNotNullOfOrNull { it.to.ifBlank { null } } ?: "",
-                    ROUTE_COLORS[idx % ROUTE_COLORS.size], rs2.flatMap { it.lines }, rs2.flatMap { it.stops })
-            }
-        }
-        return Bundle(terms, routes)
-    }
-
     /**
      * Loads terminals around the camera in its own job, so camera moves never cancel a download
      * (they just ask for one more pass). Lots and pins are pushed after every tile that arrives.
@@ -267,7 +203,7 @@ object Transit {
         job = scope.launch {
             do {
                 dirty = false
-                try { runOnce(scope, map, ui) } catch (e: CancellationException) { throw e } catch (ignored: Exception) {}
+                try { runOnce(scope, map, ui) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             } while (dirty)
         }
     }
@@ -278,13 +214,6 @@ object Transit {
         Detail.setTransitPins(all())
         val z = map.cameraPosition.zoom
         if (z < MIN_ZOOM_FETCH) { ui.status = "Zoom in to see jeepney & tricycle terminals"; return }
-        if (hasBundle) { // offline data: nothing to download
-            Detail.request(scope, map, z)
-            val bb = map.projection.visibleRegion.latLngBounds
-            val n = terminals.values.count { bb.contains(LatLng(it.lat, it.lon)) }
-            ui.status = if (n > 0) "$n terminal${if (n == 1) "" else "s"} in view" else "No terminals in the bundled data here"
-            return
-        }
         val c = map.cameraPosition.target ?: return
         val (cx, cy) = tileOf(c.longitude, c.latitude)
         val now = System.currentTimeMillis()
@@ -340,7 +269,8 @@ object Transit {
             Regex("tricycle|trike|\\btoda\\b|pedicab|padyak").containsMatchIn(text) -> Type.TRICYCLE
             Regex("uv express|\\buv\\b|\\bfx\\b|\\bvan\\b").containsMatchIn(text) -> Type.UV
             Regex("jeep|\\bpuj\\b|\\bpuv\\b").containsMatchIn(text) -> Type.JEEPNEY
-            // a bare amenity=taxi (no tricycle/jeep/UV wording) is shown as a generic terminal
+            // In the Philippines a bare amenity=taxi is most often a tricycle stand.
+            tags.optString("amenity") == "taxi" -> Type.TRICYCLE
             else -> Type.TERMINAL
         }
     }
@@ -439,7 +369,7 @@ object Transit {
         val t = terminals[id] ?: return
         val style = map.style ?: return
         routeJob?.cancel()
-        ui.terminal = t; ui.routes = emptyList(); ui.focus = null; ui.error = null; ui.distM = null
+        ui.terminal = t; ui.routes = emptyList(); ui.focus = null; ui.error = null
         (style.getLayer(LOT_SEL) as? LineLayer)?.setFilter(Expression.eq(Expression.get("tid"), Expression.literal(t.id)))
 
         if (t.type == Type.TRICYCLE) { // no fixed routes: show the service zone
@@ -454,14 +384,6 @@ object Transit {
             return
         }
 
-        if (hasBundle) { // routes were exported with the terminals: instant, no network
-            val routes = bundled[t.id] ?: emptyList()
-            ui.loading = false; ui.routes = routes; activeRoutes = routes
-            drawRoutes(map, routes, null)
-            val pts = routes.flatMap { r -> r.lines.flatMap { it } }.map { LatLng(it.latitude(), it.longitude()) }
-            if (pts.size >= 2) fit(map, pts + LatLng(t.lat, t.lon), padBottomPx)
-            return
-        }
         ui.loading = true
         style.getSourceAs<GeoJsonSource>(ROUTE_SRC)?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
         routeJob = scope.launch {
@@ -476,39 +398,6 @@ object Transit {
                 ui.loading = false; ui.error = "Couldn't load routes. Check your connection and try again."
             }
         }
-    }
-
-    /**
-     * Finds the terminal of one of [types] that is closest to the CENTRE OF THE SCREEN (the camera target, not the
-     * user's GPS position), flies there and opens it like a pin tap. If a terminal is already open, that one is
-     * skipped, so pressing again walks outwards to the next nearest. Returns false (and says why in the status label)
-     * when nothing suitable is loaded.
-     */
-    fun nearest(scope: CoroutineScope, map: MapLibreMap, ui: TransitUi, types: Set<Type>, label: String, padBottomPx: Int): Boolean {
-        val c = map.cameraPosition.target ?: return false
-        val skip = ui.terminal?.id
-        var best: Terminal? = null; var bestD = Double.MAX_VALUE
-        for (t in terminals.values) {
-            if (t.type !in types || t.id == skip) continue
-            val d = distM(c.latitude, c.longitude, t.lat, t.lon)
-            if (d < bestD) { bestD = d; best = t }
-        }
-        val t = best
-        if (t == null) {
-            ui.status = if (!hasBundle && map.cameraPosition.zoom < MIN_ZOOM_FETCH) "Zoom in to a town first, then try again"
-                        else "No $label terminals found near this part of the map"
-            return false
-        }
-        map.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(t.lat, t.lon), maxOf(map.cameraPosition.zoom, 16.5)), 700)
-        select(scope, map, ui, t.id, padBottomPx)
-        ui.distM = bestD.toInt()
-        return true
-    }
-
-    private fun distM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val dx = (lon2 - lon1) * 111_320.0 * cos(Math.toRadians((lat1 + lat2) / 2))
-        val dy = (lat2 - lat1) * 110_574.0
-        return kotlin.math.hypot(dx, dy)
     }
 
     /** Highlights one route (others dim). Pass null to show all equally. */
@@ -527,7 +416,7 @@ object Transit {
 
     fun clear(map: MapLibreMap, ui: TransitUi) {
         routeJob?.cancel(); activeRoutes = emptyList()
-        ui.terminal = null; ui.routes = emptyList(); ui.focus = null; ui.loading = false; ui.error = null; ui.distM = null
+        ui.terminal = null; ui.routes = emptyList(); ui.focus = null; ui.loading = false; ui.error = null
         val style = map.style ?: return
         style.getSourceAs<GeoJsonSource>(ROUTE_SRC)?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
         (style.getLayer(LOT_SEL) as? LineLayer)?.setFilter(Expression.eq(Expression.get("tid"), Expression.literal("")))

@@ -19,42 +19,33 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Select animation for the image pins: the tapped pin leans into a perspective tilt (hinged at its tip,
- * with a small spring overshoot and lift) and stays tilted until it is tapped again or the empty map is tapped.
- * Frames are pre-rendered per selection (a few KB each) and swapped on a one-feature overlay layer, so the
+ * Select animation for the image pins: the tapped pin scales up slightly (spring overshoot, hinged at its tip so it
+ * stays planted on its spot) while a blue highlight ring fades in, and stays that way until it is tapped again or
+ * the empty map is tapped. Frames are pre-rendered per selection and swapped on a one-feature overlay layer, so the
  * map keeps full control of placement. Taps do nothing else for now.
  */
 object PinAnim {
     private const val SRC = "pinsel-source"
     private const val LAYER = "pinsel-layer"
-    private const val FRAMES = 14
-    private const val TILT_X = 30f   // lean (degrees); flip the sign to lean the other way
-    private const val TILT_Y = -12f  // sideways turn
-    private const val LIFT = 7f      // px the head rises while tilted
-    private const val FRAME_MS = 24L
-    private const val SWAY_FRAMES = 18  // one idle sway cycle
-    private const val SWAY_MS = 70L     // ~1.3 s per cycle
-    private const val SWAY_X = 4f       // lean wobble (degrees)
-    private const val SWAY_Y = 7f       // sideways wobble (degrees)
-    private const val SWAY_LIFT = 1.5f
+    private const val FRAMES = 12
+    private const val FRAME_MS = 22L
 
     private var job: Job? = null
     private var gen = 0
     private var selectedPid: String? = null
     private var names: List<String> = emptyList()
-    private var swayNames: List<String> = emptyList()
     private var selFeature: Feature? = null
 
     /** Called from Detail.addLayers whenever a style (re)loads. */
     fun add(style: Style) {
-        selectedPid = null; names = emptyList(); swayNames = emptyList(); selFeature = null; savedFilters = emptyMap()
+        selectedPid = null; names = emptyList(); selFeature = null; savedFilters = emptyMap()
         if (style.getSource(SRC) == null)
             style.addSource(GeoJsonSource(SRC, FeatureCollection.fromFeatures(emptyList<Feature>())))
         if (style.getLayer(LAYER) == null)
             style.addLayer(PinSymbols.makeLayer(LAYER, SRC, Expression.get("img"), PinSymbols.font(style)))
     }
 
-    /** Layer ids a tap should hit: our pins, the tilted overlay, and the style's own place (POI) pins. */
+    /** Layer ids a tap should hit: our pins, the selected overlay, and the style's own place (POI) pins. */
     fun tapLayers(style: Style): Array<String> =
         (listOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL, LAYER) + PoiPins.layers(style).map { it.id }).toTypedArray()
 
@@ -71,7 +62,7 @@ object PinAnim {
             it.addStringProperty("pid", "poi:" + (id ?: name))
             it.addStringProperty("cat", cat)
             it.addStringProperty("name", name)
-            it.addStringProperty("color", PinCats.COLOR[cat] ?: "#78909C")
+            it.addStringProperty("color", PinCats.COLOR[cat] ?: PinCats.DEFAULT)
             it.addNumberProperty("sc", 1f)
             if (id != null) it.addStringProperty("poiid", id) else it.addStringProperty("poiname", name)
         }
@@ -96,7 +87,7 @@ object PinAnim {
         return 1f + c3 * u * u * u + c1 * u * u
     }
 
-    // the style's own place pins are hidden one at a time while their tilted copy is shown
+    // the style's own place pins are hidden one at a time while their selected copy is shown
     private var savedFilters: Map<String, Expression?> = emptyMap()
 
     private fun hideBasemapPin(style: Style, f: Feature) {
@@ -127,33 +118,19 @@ object PinAnim {
 
     private suspend fun select(style: Style, f: Feature, pid: String) {
         val cat = f.getStringProperty("cat") ?: "other"
-        val color = Color.parseColor(PinCats.COLOR[cat] ?: "#78909C")
+        val color = Color.parseColor(PinCats.COLOR[cat] ?: PinCats.DEFAULT)
         val g = ++gen
-        val (frames, sway) = withContext(Dispatchers.Default) {
-            val base = PinImages.make(color, PinCats.glyph(cat))
-            val tiltIn = (0 until FRAMES).map { i ->
-                val e = easeOutBack(i / (FRAMES - 1f))
-                PinImages.tilted(base, TILT_X * e, TILT_Y * e, LIFT * e.coerceIn(0f, 1.2f))
+        val frames = withContext(Dispatchers.Default) {
+            (0 until FRAMES).map { i ->   // scale-up with a small spring overshoot; the ring fades in alongside
+                PinImages.makeSelected(color, PinCats.glyph(cat), easeOutBack(i / (FRAMES - 1f)))
             }
-            // idle sway: starts exactly at the final tilt pose, so the hand-over is seamless
-            val idle = (0 until SWAY_FRAMES).map { k ->
-                val ph = 2.0 * PI * k / SWAY_FRAMES
-                PinImages.tilted(base,
-                    TILT_X + SWAY_X * sin(ph).toFloat(),
-                    TILT_Y + SWAY_Y * sin(2 * ph).toFloat(), // figure-8 wobble, still 0 at k=0
-                    LIFT + SWAY_LIFT * sin(ph).toFloat())
-            }
-            Pair(tiltIn, idle)
         }
         val list = frames.mapIndexed { i, b -> "pinsel-$g-$i".also { n -> style.addImage(n, b) } }
-        val swayList = sway.mapIndexed { i, b -> "pinsel-$g-s$i".also { n -> style.addImage(n, b) } }
-        names = list; swayNames = swayList; selFeature = f; selectedPid = pid
+        names = list; selFeature = f; selectedPid = pid
         mainLayers(style).forEach { it.setFilter(Expression.neq(Expression.get("pid"), Expression.literal(pid))) }
         hideBasemapPin(style, f)
         for (n in list) { show(style, f, n); delay(FRAME_MS) }
-        while (true) { // sway until released (the job is cancelled by the next tap)
-            for (n in swayList) { show(style, f, n); delay(SWAY_MS) }
-        }
+        // the last frame stays on screen until the pin is tapped again or the empty map is tapped
     }
 
     private suspend fun release(style: Style) {
@@ -162,7 +139,7 @@ object PinAnim {
         style.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
         mainLayers(style).forEach { it.setFilter(Expression.literal(true)) }
         restoreBasemapPins(style)
-        (names + swayNames).forEach { runCatching { style.removeImage(it) } }
-        names = emptyList(); swayNames = emptyList(); selFeature = null; selectedPid = null
+        names.forEach { runCatching { style.removeImage(it) } }
+        names = emptyList(); selFeature = null; selectedPid = null
     }
 }
