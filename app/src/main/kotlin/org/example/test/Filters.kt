@@ -1,23 +1,32 @@
 package org.example.test
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
@@ -205,36 +214,62 @@ object PoiFilter {
 
 private val Royal = Color(0xFF2563EB)
 
-/** Always-visible, horizontally scrolling row of multi-select category pills. */
+/**
+ * Always-visible, horizontally scrolling row of multi-select category pills. Picked pills slide to the front, and the
+ * row fades out at an edge that has more to scroll.
+ */
 @Composable
 fun FilterBar(ui: FilterUi, onChange: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    // picked pills first (in the order picked), then the rest in their fixed order
+    val picked = ui.options.mapNotNull { l -> FilterOptions.ALL.firstOrNull { it.label == l } }
+    val ordered = picked + FilterOptions.ALL.filter { it.label !in ui.options }
+    LazyRow(
+        state = list,
+        modifier = modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val w = 24.dp.toPx()
+                if (list.canScrollBackward) drawRect(
+                    Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = 0f, endX = w),
+                    size = Size(w, size.height), blendMode = BlendMode.DstIn,
+                )
+                if (list.canScrollForward) drawRect(
+                    Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - w, endX = size.width),
+                    topLeft = Offset(size.width - w, 0f), size = Size(w, size.height), blendMode = BlendMode.DstIn,
+                )
+            },
+        contentPadding = PaddingValues(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // picked pills first (in the order picked), then the rest in their fixed order
-        val picked = ui.options.mapNotNull { l -> FilterOptions.ALL.firstOrNull { it.label == l } }
-        (picked + FilterOptions.ALL.filter { it.label !in ui.options }).forEach { o ->
-            key(o.label) { FilterPill(o.label, o.label in ui.options) { ui.toggleOption(o.label); onChange() } }
+        items(ordered, key = { it.label }) { o ->
+            FilterPill(o.label, o.label in ui.options, Modifier.animateItem()) {
+                ui.toggleOption(o.label)
+                scope.launch { list.animateScrollToItem(0) } // picked pills are moved to the front: show them
+                onChange()
+            }
         }
     }
 }
 
 @Composable
-private fun FilterPill(text: String, selected: Boolean, onClick: () -> Unit) {
-    val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+private fun FilterPill(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val fg = if (selected) Color.White else Color(0xFF1F2937)
     Surface(
+        modifier = modifier,
         shape = CircleShape,
-        color = if (selected) Royal else MaterialTheme.colorScheme.surface,
+        color = if (selected) Royal else Color(0xFFEDEFF2), // light gray tint
         contentColor = fg,
-        shadowElevation = 3.dp,
-        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
     ) {
         Row(
-            Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+            Modifier.clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
     }
 }

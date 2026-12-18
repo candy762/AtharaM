@@ -19,10 +19,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -84,7 +89,7 @@ class MainActivity : ComponentActivity() {
 // ---------------------------------------------------------------- data
 
 data class Pin(val id: Long, val title: String, val lat: Double, val lon: Double)
-data class SearchHit(val name: String, val lat: Double, val lon: Double)
+data class SearchHit(val name: String, val lat: Double, val lon: Double, val distanceM: Double? = null)
 
 private const val LIBERTY_STYLE = "https://tiles.openfreemap.org/styles/liberty"
 
@@ -96,20 +101,39 @@ private const val ZOOM_MEDIUM = 15.5 // auto-locate: the place plus its surround
 
 // ---------------------------------------------------------------- helpers
 
-/** Nominatim geocoding (OpenStreetMap). Fine for demos; respect their usage policy in production. */
-private suspend fun geocode(query: String): List<SearchHit> = withContext(Dispatchers.IO) {
-    val url = URL("https://nominatim.openstreetmap.org/search?format=json&limit=6&q=" +
-            URLEncoder.encode(query, "UTF-8"))
+/**
+ * Photon geocoding (OpenStreetMap data, built for search-as-you-type). Public server: fair use, no key needed.
+ * [near] biases results toward that point (the map centre) without excluding results elsewhere.
+ */
+private suspend fun geocode(query: String, near: LatLng? = null): List<SearchHit> = withContext(Dispatchers.IO) {
+    val bias = if (near == null) "" else "&lat=${near.latitude}&lon=${near.longitude}"
+    val url = URL("https://photon.komoot.io/api/?limit=6&lang=en$bias&q=" + URLEncoder.encode(query, "UTF-8"))
     val c = url.openConnection() as HttpURLConnection
     c.setRequestProperty("User-Agent", "org.example.test-maplibre-demo/1.0")
     c.connectTimeout = 8000; c.readTimeout = 8000
     try {
-        val arr = JSONArray(c.inputStream.bufferedReader().readText())
-        (0 until arr.length()).map {
-            val o = arr.getJSONObject(it)
-            SearchHit(o.getString("display_name"), o.getString("lat").toDouble(), o.getString("lon").toDouble())
-        }
+        val feats = org.json.JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("features")
+        (0 until feats.length()).mapNotNull {
+            val f = feats.getJSONObject(it)
+            val xy = f.getJSONObject("geometry").getJSONArray("coordinates")
+            val p = f.getJSONObject("properties")
+            // "Name, street, district, city, county, state, country", leaving out what is missing or repeated
+            val name = listOf("name", "street", "district", "city", "county", "state", "country")
+                .mapNotNull { k -> p.optString(k).takeIf { s -> s.isNotBlank() } }.distinct().joinToString(", ")
+            if (name.isBlank()) null
+            else {
+                val lat = xy.getDouble(1); val lon = xy.getDouble(0)
+                SearchHit(name, lat, lon, near?.distanceTo(LatLng(lat, lon)))
+            }
+        }.sortedBy { it.distanceM ?: Double.MAX_VALUE } // nearest first
     } finally { c.disconnect() }
+}
+
+/** "450 m", "3.2 km", "120 km". */
+private fun formatDistance(m: Double): String = when {
+    m < 1000 -> "${(Math.round(m / 10.0) * 10).toInt()} m"
+    m < 10_000 -> "%.1f km".format(m / 1000)
+    else -> "${Math.round(m / 1000)} km"
 }
 
 /** Adds extruded buildings if the style has an OpenMapTiles source but no 3D layer yet. */
@@ -273,6 +297,23 @@ private fun loadPins(ctx: Context): List<Pin> = runCatching {
     }
 }.getOrDefault(emptyList())
 
+private const val KEY_RECENTS = "recent_places"
+private const val MAX_RECENTS = 8
+
+private fun saveRecents(ctx: Context, list: List<SearchHit>) {
+    val arr = JSONArray()
+    list.forEach { arr.put(org.json.JSONObject().put("name", it.name).put("lat", it.lat).put("lon", it.lon)) }
+    ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).edit().putString(KEY_RECENTS, arr.toString()).apply()
+}
+
+private fun loadRecents(ctx: Context): List<SearchHit> = runCatching {
+    val arr = JSONArray(ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).getString(KEY_RECENTS, "[]"))
+    (0 until arr.length()).map {
+        val o = arr.getJSONObject(it)
+        SearchHit(o.getString("name"), o.getDouble("lat"), o.getDouble("lon"))
+    }
+}.getOrDefault(emptyList())
+
 private const val PREFS = "map_prefs"
 private const val KEY_CAM = "last_camera"
 
@@ -298,6 +339,8 @@ private fun loadCamera(ctx: Context): CameraPosition? {
 @Composable
 fun MapScreen() {
     val context = LocalContext.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
 
@@ -533,14 +576,73 @@ fun MapScreen() {
         ), 1500)
     }
 
-    fun runSearch() {
-        if (query.isBlank()) return
+    /** A text search starts fresh: reset the picked pills and the map filter, and drop the selected pin. */
+    fun resetFilters() {
+        filterUi.clear()
+        selected = null
+        map?.let { mp ->
+            mp.style?.let { PoiFilter.set(it, emptyList()) }
+            PinAnim.onTap(scope, mp, null)
+        }
+    }
+
+    var searchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var lastQuery by remember { mutableStateOf("") }   // the query last sent, so a pending auto-search never repeats it
+    var showSearchHint by remember { mutableStateOf(false) }
+    var searchFocused by remember { mutableStateOf(false) }
+    val recents = remember { mutableStateListOf<SearchHit>().apply { addAll(loadRecents(context)) } }
+
+    fun fetchHits(q: String) {
+        searchJob?.cancel()
+        lastQuery = q
         searching = true; searchError = null
-        scope.launch {
-            try { hits = geocode(query.trim()); if (hits.isEmpty()) searchError = "No results" }
+        searchJob = scope.launch {
+            try {
+                // bias toward, and measure distance from, the map centre (read before the request goes out)
+                val near = runCatching { map?.cameraPosition?.target }.getOrNull()
+                hits = geocode(q, near); if (hits.isEmpty()) searchError = "No results"
+            }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { searchError = "Search failed: ${e.message}" }
             searching = false
         }
+    }
+
+    /** Pressing search: close the keyboard, start fresh (pills, filter, selected pin) and look the text up now. */
+    fun runSearch() {
+        if (query.isBlank()) return
+        keyboard?.hide(); focusManager.clearFocus()
+        resetFilters()
+        fetchHits(query.trim())
+    }
+
+    /** Picking a place (from the results or from the recent list): start fresh, drop a pin there, remember it. */
+    fun pickHit(h: SearchHit) {
+        resetFilters()
+        addPin(h.name.substringBefore(","), h.lat, h.lon)
+        flyTo(h.lat, h.lon); hits = emptyList(); keyboard?.hide(); focusManager.clearFocus()
+        recents.removeAll { it.name == h.name }
+        recents.add(0, SearchHit(h.name, h.lat, h.lon))   // the distance is only valid for the search it came from
+        while (recents.size > MAX_RECENTS) recents.removeAt(recents.lastIndex)
+        saveRecents(context, recents.toList())
+    }
+
+    // search as you type: only after a pause and from 3 characters on
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.length < 3) {
+            searchJob?.cancel(); searching = false; lastQuery = ""
+            if (q.isEmpty()) { hits = emptyList(); searchError = null }
+            return@LaunchedEffect
+        }
+        if (q == lastQuery) return@LaunchedEffect
+        kotlinx.coroutines.delay(1000)
+        fetchHits(q)
+    }
+
+    // the "Searching…" hint only appears when a search takes longer than 300 ms, so quick ones don't flicker
+    LaunchedEffect(searching) {
+        if (searching) { kotlinx.coroutines.delay(300); showSearchHint = true } else showSearchHint = false
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -550,20 +652,38 @@ fun MapScreen() {
         Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .shadow(2.dp, androidx.compose.foundation.shape.CircleShape, clip = false)
+                    .onFocusChanged { searchFocused = it.isFocused },
                 singleLine = true,
+                shape = androidx.compose.foundation.shape.CircleShape,
                 placeholder = { Text("Search places…") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
                 trailingIcon = {
-                    if (searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    else if (query.isNotEmpty()) TextButton({ query = ""; hits = emptyList(); searchError = null }) { Text("Clear") }
+                    if (searching) Row(Modifier.padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        // the placeholder is hidden once text is typed, so the hint sits beside the spinner instead
+                        if (showSearchHint) {
+                            Text("Searching…", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                    else if (query.isNotEmpty()) IconButton({ query = ""; hits = emptyList(); searchError = null }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear")
+                    }
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { runSearch() }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surface,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
             )
+            // hidden while the keyboard is open for typing a search
+            if (WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) <= 0)
             FilterBar(filterUi, onChange = {
                 map?.let { m ->
                     val st = m.style
@@ -592,19 +712,42 @@ fun MapScreen() {
                     }
                 }
             })
+            if (searchFocused && query.isBlank() && recents.isNotEmpty()) {
+                Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Recent searches", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton({ recents.clear(); saveRecents(context, emptyList()) }) { Text("Clear") }
+                    }
+                    recents.toList().forEach { h ->
+                        Row(Modifier.fillMaxWidth().clickable { pickHit(h) }.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(h.name, Modifier.weight(1f).padding(vertical = 12.dp), maxLines = 2)
+                            IconButton({ recents.removeAll { it.name == h.name }; saveRecents(context, recents.toList()) }) {
+                                Icon(Icons.Default.Close, contentDescription = "Remove from recent searches",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
             if (hits.isNotEmpty() || searchError != null) {
                 Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    searchError?.let { Text(it, Modifier.padding(12.dp)) }
+                    searchError?.let { Text(it, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     hits.forEach { h ->
-                        Text(
-                            h.name, maxLines = 2,
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable {
-                                    addPin(h.name.substringBefore(","), h.lat, h.lon)
-                                    flyTo(h.lat, h.lon); hits = emptyList()
-                                }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { pickHit(h) }
                                 .padding(12.dp),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(h.name, Modifier.weight(1f), maxLines = 2)
+                            h.distanceM?.let {
+                                Text(formatDistance(it), Modifier.padding(start = 12.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                         HorizontalDivider()
                     }
                 }
