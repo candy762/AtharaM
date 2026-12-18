@@ -590,6 +590,9 @@ fun MapScreen() {
     var lastQuery by remember { mutableStateOf("") }   // the query last sent, so a pending auto-search never repeats it
     var showSearchHint by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
+    var confirmClearRecents by remember { mutableStateOf(false) }
+    var undoRecent by remember { mutableStateOf<Pair<Int, SearchHit>?>(null) }   // the last single recent removed, and where it was
+    val imeOpen = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     val recents = remember { mutableStateListOf<SearchHit>().apply { addAll(loadRecents(context)) } }
 
     fun fetchHits(q: String) {
@@ -640,9 +643,26 @@ fun MapScreen() {
         fetchHits(q)
     }
 
+    // the undo offer for a removed recent lasts 5 seconds
+    LaunchedEffect(undoRecent) {
+        if (undoRecent != null) { kotlinx.coroutines.delay(5000); undoRecent = null }
+    }
+
     // the "Searching…" hint only appears when a search takes longer than 300 ms, so quick ones don't flicker
     LaunchedEffect(searching) {
         if (searching) { kotlinx.coroutines.delay(300); showSearchHint = true } else showSearchHint = false
+    }
+
+    if (confirmClearRecents) {
+        AlertDialog(
+            onDismissRequest = { confirmClearRecents = false },
+            title = { Text("Clear all recent searches?") },
+            text = { Text("This removes every place in your recent list.") },
+            confirmButton = {
+                TextButton({ recents.clear(); saveRecents(context, emptyList()); undoRecent = null; confirmClearRecents = false }) { Text("Clear") }
+            },
+            dismissButton = { TextButton({ confirmClearRecents = false }) { Text("Cancel") } },
+        )
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -683,46 +703,61 @@ fun MapScreen() {
                 ),
             )
             // hidden while the keyboard is open for typing a search
-            if (WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) <= 0)
-            FilterBar(filterUi, onChange = {
-                map?.let { m ->
-                    val st = m.style
-                    st?.let { PoiFilter.set(it, filterUi.options) }
-                    // auto-locate: fly to the nearest place (map places or dropped pins) matching the picked pills
-                    val center = m.cameraPosition.target
-                    val hit = if (st != null && center != null) PoiFilter.nearest(st, center) else null
-                    val g = hit?.geometry() as? org.maplibre.geojson.Point
-                    val pinHit = if (center == null || filterUi.options.isEmpty()) null
-                        else pins.filter { PoiFilter.matchesPin(it.title) }.minByOrNull { PoiFilter.distSq(center, it.lat, it.lon) }
-                    val mapD = if (g != null && center != null) PoiFilter.distSq(center, g.latitude(), g.longitude()) else Double.MAX_VALUE
-                    val pinD = if (pinHit != null && center != null) PoiFilter.distSq(center, pinHit.lat, pinHit.lon) else Double.MAX_VALUE
-                    if (pinHit != null && pinD <= mapD) {
-                        PinAnim.onTap(scope, m, null)          // release any selected map place
-                        flyTo(pinHit.lat, pinHit.lon, ZOOM_MEDIUM)
-                        selected = pinHit                      // opens the dropped pin's card
-                    } else if (hit != null && g != null) {
-                        selected = null
-                        flyTo(g.latitude(), g.longitude(), ZOOM_MEDIUM)
-                        if (PinAnim.normalize(hit)?.getStringProperty("pid") != PinAnim.current) PinAnim.onTap(scope, m, hit)
-                    } else {
-                        PinAnim.onTap(scope, m, null) // drop any selected pin: it may have just been filtered out
-                        if (filterUi.options.isNotEmpty())
-                            android.widget.Toast.makeText(context, "None found on the loaded map. Zoom in or pan, then tap again.",
-                                android.widget.Toast.LENGTH_SHORT).show()
+            if (!imeOpen) {
+                FilterBar(filterUi, onChange = {
+                    map?.let { m ->
+                        val st = m.style
+                        st?.let { PoiFilter.set(it, filterUi.options) }
+                        // auto-locate: fly to the nearest place (map places or dropped pins) matching the picked pills
+                        val center = m.cameraPosition.target
+                        val hit = if (st != null && center != null) PoiFilter.nearest(st, center) else null
+                        val g = hit?.geometry() as? org.maplibre.geojson.Point
+                        val pinHit = if (center == null || filterUi.options.isEmpty()) null
+                            else pins.filter { PoiFilter.matchesPin(it.title) }.minByOrNull { PoiFilter.distSq(center, it.lat, it.lon) }
+                        val mapD = if (g != null && center != null) PoiFilter.distSq(center, g.latitude(), g.longitude()) else Double.MAX_VALUE
+                        val pinD = if (pinHit != null && center != null) PoiFilter.distSq(center, pinHit.lat, pinHit.lon) else Double.MAX_VALUE
+                        if (pinHit != null && pinD <= mapD) {
+                            PinAnim.onTap(scope, m, null)          // release any selected map place
+                            flyTo(pinHit.lat, pinHit.lon, ZOOM_MEDIUM)
+                            selected = pinHit                      // opens the dropped pin's card
+                        } else if (hit != null && g != null) {
+                            selected = null
+                            flyTo(g.latitude(), g.longitude(), ZOOM_MEDIUM)
+                            if (PinAnim.normalize(hit)?.getStringProperty("pid") != PinAnim.current) PinAnim.onTap(scope, m, hit)
+                        } else {
+                            PinAnim.onTap(scope, m, null) // drop any selected pin: it may have just been filtered out
+                            if (filterUi.options.isNotEmpty())
+                                android.widget.Toast.makeText(context, "None found on the loaded map. Zoom in or pan, then tap again.",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
-                }
-            })
-            if (searchFocused && query.isBlank() && recents.isNotEmpty()) {
+                })
+            }
+            if (imeOpen && searchFocused && query.isBlank() && (recents.isNotEmpty() || undoRecent != null)) {
                 Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Recent searches", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton({ recents.clear(); saveRecents(context, emptyList()) }) { Text("Clear") }
+                        if (recents.isNotEmpty()) TextButton({ confirmClearRecents = true }) { Text("Clear") }
+                    }
+                    undoRecent?.let { (index, removed) ->
+                        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Removed “${removed.name.substringBefore(",")}”", Modifier.weight(1f), maxLines = 1,
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton({
+                                recents.add(index.coerceIn(0, recents.size), removed)
+                                saveRecents(context, recents.toList()); undoRecent = null
+                            }) { Text("Undo") }
+                        }
+                        HorizontalDivider()
                     }
                     recents.toList().forEach { h ->
                         Row(Modifier.fillMaxWidth().clickable { pickHit(h) }.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(h.name, Modifier.weight(1f).padding(vertical = 12.dp), maxLines = 2)
-                            IconButton({ recents.removeAll { it.name == h.name }; saveRecents(context, recents.toList()) }) {
+                            IconButton({
+                                undoRecent = recents.indexOfFirst { it.name == h.name }.takeIf { it >= 0 }?.let { it to h }
+                                recents.removeAll { it.name == h.name }; saveRecents(context, recents.toList())
+                            }) {
                                 Icon(Icons.Default.Close, contentDescription = "Remove from recent searches",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
