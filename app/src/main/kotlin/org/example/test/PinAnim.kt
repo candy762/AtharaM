@@ -33,6 +33,8 @@ object PinAnim {
     private var job: Job? = null
     private var gen = 0
     private var selectedPid: String? = null
+    /** The pid of the currently selected pin, or null. */
+    val current: String? get() = selectedPid
     private var names: List<String> = emptyList()
     private var selFeature: Feature? = null
 

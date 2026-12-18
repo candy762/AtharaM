@@ -92,6 +92,7 @@ private const val PINS_SOURCE = "pins-source"
 private const val PINS_LAYER = "pins-layer" // 3D extruded pins
 private const val TILT_3D = 60.0
 private const val ZOOM_STREET = 17.0 // street-level view
+private const val ZOOM_MEDIUM = 15.5 // auto-locate: the place plus its surroundings
 
 // ---------------------------------------------------------------- helpers
 
@@ -565,8 +566,30 @@ fun MapScreen() {
             )
             FilterBar(filterUi, onChange = {
                 map?.let { m ->
-                    m.style?.let { PoiFilter.set(it, filterUi.options) }
-                    PinAnim.onTap(scope, m, null) // drop any selected pin: it may have just been filtered out
+                    val st = m.style
+                    st?.let { PoiFilter.set(it, filterUi.options) }
+                    // auto-locate: fly to the nearest place (map places or dropped pins) matching the picked pills
+                    val center = m.cameraPosition.target
+                    val hit = if (st != null && center != null) PoiFilter.nearest(st, center) else null
+                    val g = hit?.geometry() as? org.maplibre.geojson.Point
+                    val pinHit = if (center == null || filterUi.options.isEmpty()) null
+                        else pins.filter { PoiFilter.matchesPin(it.title) }.minByOrNull { PoiFilter.distSq(center, it.lat, it.lon) }
+                    val mapD = if (g != null && center != null) PoiFilter.distSq(center, g.latitude(), g.longitude()) else Double.MAX_VALUE
+                    val pinD = if (pinHit != null && center != null) PoiFilter.distSq(center, pinHit.lat, pinHit.lon) else Double.MAX_VALUE
+                    if (pinHit != null && pinD <= mapD) {
+                        PinAnim.onTap(scope, m, null)          // release any selected map place
+                        flyTo(pinHit.lat, pinHit.lon, ZOOM_MEDIUM)
+                        selected = pinHit                      // opens the dropped pin's card
+                    } else if (hit != null && g != null) {
+                        selected = null
+                        flyTo(g.latitude(), g.longitude(), ZOOM_MEDIUM)
+                        if (PinAnim.normalize(hit)?.getStringProperty("pid") != PinAnim.current) PinAnim.onTap(scope, m, hit)
+                    } else {
+                        PinAnim.onTap(scope, m, null) // drop any selected pin: it may have just been filtered out
+                        if (filterUi.options.isNotEmpty())
+                            android.widget.Toast.makeText(context, "None found on the loaded map. Zoom in or pan, then tap again.",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }
             })
             if (hits.isNotEmpty() || searchError != null) {

@@ -18,8 +18,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.sources.VectorSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.Point
 
 /**
  * One always-visible filter pill. A place matches it when its OpenMapTiles poi `class` / `subclass` is in [tags]
@@ -33,7 +37,16 @@ class FilterOption(
     val nameRequired: List<String> = emptyList(),
     val nameExcluded: List<String> = emptyList(),
     val ownPins: List<String> = emptyList(),
-)
+) {
+    /** Dropped pins have no category, only a title: match it by whole words, the way names are matched on the map. */
+    fun matchesTitle(title: String): Boolean {
+        val t = title.lowercase()
+        fun has(term: String) = Regex("\\b" + Regex.escape(term.replace('_', ' ').lowercase())).containsMatchIn(t)
+        if (nameExcluded.any { has(it) }) return false
+        if (nameRequired.isNotEmpty()) return tags.isNotEmpty() && nameRequired.any { has(it) }
+        return tags.any { has(it) } || keywords.any { has(it) }
+    }
+}
 
 object FilterOptions {
     private val COFFEE = listOf("coffee", "kape", "kapé", "kapihan", "espresso", "barista", "roaster", "starbucks", "dunkin")
@@ -122,6 +135,39 @@ object PoiFilter {
             if (o.keywords.isNotEmpty()) any.add(nameHas(o.keywords))
         }
         return Expression.raw("""["any",${any.joinToString(",")}]""")
+    }
+
+    /**
+     * The closest place to [center] that matches the picked pills, among the places currently loaded on the map
+     * (the vector tiles in memory), or null when nothing matches or nothing is picked.
+     */
+    fun nearest(style: Style, center: LatLng): Feature? {
+        if (options.isEmpty()) return null
+        val expr = ours()
+        val cosLat = Math.cos(Math.toRadians(center.latitude))
+        var best: Feature? = null
+        var bestD = Double.MAX_VALUE
+        for (src in PoiPins.layers(style).map { it.sourceId }.distinct()) {
+            val vs = style.getSourceAs<VectorSource>(src) ?: continue
+            for (f in vs.querySourceFeatures(arrayOf("poi"), expr)) {
+                val g = f.geometry() as? Point ?: continue
+                val dx = (g.longitude() - center.longitude) * cosLat
+                val dy = g.latitude() - center.latitude
+                val d = dx * dx + dy * dy
+                if (d < bestD) { bestD = d; best = f }
+            }
+        }
+        return best
+    }
+
+    /** True when a dropped pin's [title] matches at least one picked pill. */
+    fun matchesPin(title: String): Boolean = selected().any { it.matchesTitle(title) }
+
+    /** Squared flat-earth distance between two points, only for comparing which is closer. */
+    fun distSq(center: LatLng, lat: Double, lon: Double): Double {
+        val dx = (lon - center.longitude) * Math.cos(Math.toRadians(center.latitude))
+        val dy = lat - center.latitude
+        return dx * dx + dy * dy
     }
 
     /** The style's own filter for one place layer, narrowed by the picked pills. Null = no filter at all. */
