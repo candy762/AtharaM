@@ -1,137 +1,167 @@
 package org.example.test
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
-import org.maplibre.android.style.layers.SymbolLayer
+
+/** A refinement pill shown while its group is selected. A place matches it by tag or by a keyword in its name. */
+class FilterOption(val label: String, val tags: List<String> = emptyList(), val keywords: List<String> = emptyList())
 
 /**
- * One filter pill. A basemap place (OpenMapTiles poi layer) matches when its `class` or `subclass` is in [tags], or
- * when its lower-cased name contains one of [keywords] (for kinds OSM has no tag for). [keywordScope] limits the
- * name check to places of those classes, so "beach" in a hotel's name doesn't count as a beach. With [needBoth] a
- * place must match a tag AND a keyword (Coffee Shops = cafés whose name says coffee). [pins] are the categories of
- * our own pins (parking points, terminals...) that stay visible while the pill is picked.
+ * One entry of the "All" dropdown. [classes] are the OpenMapTiles poi `class` / `subclass` values that belong to it.
+ * [options] are the pills that appear next to the "All" pill while the group is selected. A group that is not
+ * [enabled] is listed ("Soon") but cannot be picked, and filters nothing yet.
+ * Names are only checked on places that are in the group's [classes] to begin with.
  */
-class PlaceFilter(
+class FilterGroup(
     val label: String,
-    val cat: String,   // the pin category (colour) this kind uses
-    val tags: List<String> = emptyList(),
-    val keywords: List<String> = emptyList(),
-    val keywordScope: List<String> = emptyList(),
-    val needBoth: Boolean = false,
-    val pins: List<String> = emptyList(),
+    val classes: List<String> = emptyList(),
+    val options: List<FilterOption> = emptyList(),
+    val enabled: Boolean = false,
 )
 
-object PlaceFilters {
-    private val TERMINAL_PINS = listOf("jeepney", "tricycle", "uv", "terminal", "transit")
-
+object FilterGroups {
     val ALL = listOf(
-        PlaceFilter("Hotels", "lodging", tags = listOf("hotel")),
-        PlaceFilter("Restaurants", "food", tags = listOf("restaurant", "fast_food", "food_court")),
-        PlaceFilter("Cafés", "cafe", tags = listOf("cafe")),
-        PlaceFilter("Coffee Shops", "coffee", tags = listOf("cafe"), keywords = listOf("coffee", "kape", "espresso", "barista"), needBoth = true),
-        PlaceFilter("Bars", "bar", tags = listOf("bar", "pub", "biergarten")),
-        PlaceFilter("Bakeries", "bakery", tags = listOf("bakery")),
-        PlaceFilter("Tourist Attractions", "attraction", tags = listOf("attraction", "monument", "castle", "viewpoint", "zoo", "theme_park", "amusement_park", "historic")),
-        PlaceFilter("Museums", "museum", tags = listOf("museum", "gallery", "art_gallery")),
-        PlaceFilter("Beaches", "beach", tags = listOf("beach"), keywords = listOf("beach"),
-            keywordScope = listOf("attraction", "park", "beach", "viewpoint", "pitch")),
-        PlaceFilter("Parks", "park", tags = listOf("park", "garden", "dog_park", "nature_reserve")),
-        PlaceFilter("Shopping Malls", "mall", tags = listOf("mall", "department_store"), keywords = listOf("mall"), keywordScope = listOf("shop")),
-        PlaceFilter("Supermarkets", "supermarket", tags = listOf("supermarket", "grocery")),
-        PlaceFilter("Convenience Stores", "convenience", tags = listOf("convenience")),
-        PlaceFilter("Hospitals", "health", tags = listOf("hospital")),
-        PlaceFilter("Pharmacies", "pharmacy", tags = listOf("pharmacy")),
-        PlaceFilter("ATMs", "atm", tags = listOf("atm")),
-        PlaceFilter("Banks", "bank", tags = listOf("bank")),
-        PlaceFilter("Gas Stations", "fuel", tags = listOf("fuel")),
-        PlaceFilter("Parking Lots", "parking", tags = listOf("parking"), pins = listOf("parking")),
-        PlaceFilter("Airports", "airport", tags = listOf("airport", "aerodrome"), pins = listOf("transit")),
-        PlaceFilter("Bus Stations", "transit", tags = listOf("bus_station"), pins = TERMINAL_PINS),
-        PlaceFilter("Train Stations", "train", tags = listOf("railway", "station", "subway", "tram_stop"), pins = listOf("transit")),
-        PlaceFilter("Ferry Terminals", "ferry", tags = listOf("ferry_terminal"), pins = listOf("transit")),
-        PlaceFilter("Car Rentals", "car_rental", tags = listOf("car_rental"), keywords = listOf("car rental", "rent a car", "rent-a-car", "car hire")),
-        PlaceFilter("Tourist Information Centers", "info", tags = listOf("information", "tourist_information"),
-            keywords = listOf("tourist information", "tourist info", "tourism office", "visitor center", "visitor centre")),
-        PlaceFilter("Public Restrooms", "toilets", tags = listOf("toilets", "toilet"),
-            keywords = listOf("restroom", "public toilet", "comfort room")),
+        FilterGroup("Stay & Accommodation", enabled = true,
+            classes = listOf("lodging", "hotel", "hostel", "motel", "guest_house", "bed_and_breakfast", "dormitory",
+                "alpine_hut", "campsite", "camp_site", "caravan_site", "chalet", "apartments", "apartment",
+                "holiday_home", "villa", "resort"),
+            options = listOf(
+                FilterOption("Resorts", tags = listOf("resort"), keywords = listOf("resort")),
+                FilterOption("Hostels", tags = listOf("hostel", "dormitory"), keywords = listOf("hostel", "dormitory", "backpacker")),
+                FilterOption("Motels", tags = listOf("motel"), keywords = listOf("motel")),
+                FilterOption("Boutique Hotels", keywords = listOf("boutique")),
+                FilterOption("Apartments", tags = listOf("apartment", "apartments"),
+                    keywords = listOf("apartment", "apartelle", "condotel", "condo")),
+                FilterOption("Vacation Rentals", tags = listOf("holiday_home", "chalet"),
+                    keywords = listOf("vacation", "holiday home", "rental", "airbnb", "staycation")),
+                FilterOption("Homestays", tags = listOf("bed_and_breakfast"),
+                    keywords = listOf("homestay", "home stay", "bed and breakfast", "b&b", "bnb")),
+                FilterOption("Guesthouses", tags = listOf("guest_house", "guesthouse"),
+                    keywords = listOf("guesthouse", "guest house", "pension")),
+                FilterOption("Villas", tags = listOf("villa"), keywords = listOf("villa")),
+                FilterOption("Camping & Glamping", tags = listOf("camp_site", "campsite", "caravan_site", "alpine_hut"),
+                    keywords = listOf("camp", "glamp", "caravan")),
+            )),
+        FilterGroup("Food & Dining"),
+        FilterGroup("Cafés & Drinks"),
+        FilterGroup("Attractions & Sightseeing"),
+        FilterGroup("Nature & Outdoors"),
+        FilterGroup("Shopping"),
+        FilterGroup("Activities & Experiences"),
+        FilterGroup("Transportation"),
+        FilterGroup("Essential Services"),
+        FilterGroup("Nightlife & Entertainment"),
     )
 }
 
-/** Compose-side state of the pill row: the picked pills, in the order they were picked. */
-class FilterUi(initial: List<String> = emptyList()) {
-    val selected = mutableStateListOf<String>().apply { addAll(initial) }
-    fun toggle(label: String) { if (!selected.remove(label)) selected.add(label) }
+/** Compose-side state of the filter row: picked groups and picked refinement pills, each in the order picked. */
+class FilterUi(initialGroups: List<String> = emptyList(), initialOptions: List<String> = emptyList()) {
+    val groups = mutableStateListOf<String>().apply { addAll(initialGroups) }
+    val options = mutableStateListOf<String>().apply { addAll(initialOptions) }
+
+    /** "All" with nothing picked, the group's name for one, "<first picked>…" for several. */
+    val label: String
+        get() = when (groups.size) { 0 -> "All"; 1 -> groups[0]; else -> groups[0] + "…" }
+
+    /** Pills to show: the options of every picked group, in the order the groups were picked. */
+    val visibleOptions: List<FilterOption>
+        get() = groups.flatMap { g -> FilterGroups.ALL.firstOrNull { it.label == g }?.options ?: emptyList() }
+
+    fun toggleGroup(group: String) {
+        if (groups.remove(group)) {   // its pills disappear, so their picks must stop filtering too
+            val gone = FilterGroups.ALL.firstOrNull { it.label == group }?.options?.map { it.label } ?: emptyList()
+            options.removeAll(gone.toSet())
+        } else groups.add(group)
+    }
+    fun toggleOption(option: String) { if (!options.remove(option)) options.add(option) }
+    fun clear() { groups.clear(); options.clear() }
 }
 
 /**
- * Applies the filter to the map. Nothing picked: the map is untouched. Pills picked: only places matching at least
- * one of them stay on the basemap's own place layers. Of our own pin layers (dropped pins, entrances, parking
- * points, transit terminals) dropped pins and entrances always stay; the others stay only if a picked pill owns them.
+ * Applies the filter to the map. Nothing picked: the map is untouched. Groups picked: only places of those groups
+ * stay on the basemap's own place layers (a group with picked pills is narrowed to those pills). Only Stay &
+ * Accommodation filters anything for now. Of our own pin layers the transport pins (terminals, parking) are hidden
+ * while it is on; dropped pins and entrances always stay.
  */
 object PoiFilter {
-    var active: List<String> = emptyList()
+    var groups: List<String> = emptyList()
+        private set
+    var options: List<String> = emptyList()
         private set
     private var original: Map<String, Expression?> = emptyMap()
 
-    private val ALWAYS_HIDDEN_PINS = listOf("jeepney", "tricycle", "uv", "terminal", "transit", "parking")
+    private val HIDDEN_PINS = listOf("jeepney", "tricycle", "uv", "terminal", "transit", "parking")
 
     private const val CLS = """["coalesce",["get","class"],""]"""
     private const val SUB = """["coalesce",["get","subclass"],""]"""
-    // local name + English name, lower-cased, so keywords match either
+    // local name + English name, lower-cased, so keywords match either ("Villa ..." / "Bahay Bakasyunan ... Villa")
     private const val NAME = """["downcase",["concat",["to-string",["coalesce",["get","name"],""]]," ",["to-string",["coalesce",["get","name_en"],""]]]]"""
 
     private fun q(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
     private fun lit(list: List<String>) = """["literal",[${list.joinToString(",") { q(it) }}]]"""
     private fun byTag(list: List<String>) = """["any",["in",$CLS,${lit(list)}],["in",$SUB,${lit(list)}]]"""
 
-    private fun matchOf(f: PlaceFilter): String? {
-        val tag = if (f.tags.isNotEmpty()) byTag(f.tags) else null
-        var kw = if (f.keywords.isNotEmpty()) """["any",${f.keywords.joinToString(",") { """["in",${q(it)},$NAME]""" }}]""" else null
-        if (kw != null && f.keywordScope.isNotEmpty()) kw = """["all",${byTag(f.keywordScope)},$kw]"""
-        return when {
-            tag != null && kw != null -> if (f.needBoth) """["all",$tag,$kw]""" else """["any",$tag,$kw]"""
-            else -> tag ?: kw
-        }
-    }
-
     private fun ours(): Expression {
-        val any = PlaceFilters.ALL.filter { it.label in active }.mapNotNull { matchOf(it) }
+        val any = ArrayList<String>()
+        for (g in FilterGroups.ALL.filter { it.enabled && it.label in groups }) {
+            val picked = g.options.filter { it.label in options }
+            if (picked.isEmpty()) { any.add(byTag(g.classes)); continue }
+            val opt = ArrayList<String>()
+            for (o in picked) {
+                if (o.tags.isNotEmpty()) opt.add(byTag(o.tags))
+                for (k in o.keywords) opt.add("""["in",${q(k)},$NAME]""")
+            }
+            any.add("""["all",${byTag(g.classes)},["any",${opt.joinToString(",")}]]""")
+        }
         return Expression.raw("""["any",${any.joinToString(",")}]""")
     }
 
-    /** The style's own filter for one place layer, narrowed by the picked pills. Null = no filter at all. */
+    /** The style's own filter for one place layer, narrowed by the picked groups. Null = no filter at all. */
     fun filterFor(layerId: String): Expression? {
         val o = original[layerId]
-        if (active.isEmpty()) return o
+        if (groups.isEmpty()) return o
         return if (o != null) Expression.all(o, ours()) else ours()
     }
 
-    /** Filter for our own pin layers. */
-    fun mainFilter(): Expression {
-        if (active.isEmpty()) return Expression.literal(true)
-        val keep = PlaceFilters.ALL.filter { it.label in active }.flatMap { it.pins }.toSet()
-        val hidden = ALWAYS_HIDDEN_PINS.filter { it !in keep }
-        if (hidden.isEmpty()) return Expression.literal(true)
-        return Expression.raw("""["!",["in",["coalesce",["get","cat"],""],${lit(hidden)}]]""")
-    }
+    /** Filter for our own pin layers (dropped pins, entrances, parking, terminals). */
+    fun mainFilter(): Expression =
+        if (groups.isEmpty()) Expression.literal(true)
+        else Expression.raw("""["!",["in",["coalesce",["get","cat"],""],${lit(HIDDEN_PINS)}]]""")
 
     /** A style (re)loaded: remember the place layers' own filters, then put the current selection back on. */
     fun onStyleLoaded(style: Style) {
@@ -139,46 +169,78 @@ object PoiFilter {
         apply(style)
     }
 
-    fun set(style: Style, selected: List<String>) { active = selected.toList(); apply(style) }
+    fun set(style: Style, groups: List<String>, options: List<String>) {
+        this.groups = groups.toList(); this.options = options.toList(); apply(style)
+    }
 
     fun apply(style: Style) {
         for (l in PoiPins.layers(style)) l.setFilter(filterFor(l.id) ?: Expression.literal(true))
         for (id in listOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL))
-            (style.getLayer(id) as? SymbolLayer)?.setFilter(mainFilter())
+            (style.getLayer(id) as? org.maplibre.android.style.layers.SymbolLayer)?.setFilter(mainFilter())
     }
 }
 
-/** One horizontally scrolling row of pills; picked pills move to the front, in the order they were picked. */
+private val Royal = Color(0xFF2563EB)
+
+/** "All ▾" pill (dropdown of the groups), then the pills of every picked group that has any. */
 @Composable
 fun FilterBar(ui: FilterUi, onChange: () -> Unit, modifier: Modifier = Modifier) {
-    val scroll = rememberScrollState()
-    LaunchedEffect(ui.selected.size) { scroll.animateScrollTo(0) }   // show the front of the row after a change
-    val byLabel = PlaceFilters.ALL.associateBy { it.label }
-    val ordered = ui.selected.mapNotNull { byLabel[it] } + PlaceFilters.ALL.filter { it.label !in ui.selected }
+    var open by remember { mutableStateOf(false) }
     Row(
-        modifier.horizontalScroll(scroll).padding(vertical = 6.dp),
+        modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        ordered.forEach { f ->
-            val picked = f.label in ui.selected
-            FilterPill(f.label, picked, Color(android.graphics.Color.parseColor(PinCats.COLOR[f.cat] ?: PinCats.DEFAULT))) {
-                ui.toggle(f.label); onChange()
+        Box {
+            FilterPill(ui.label, ui.groups.isNotEmpty(), chevron = true, open = open) { open = true }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                DropdownMenuItem(
+                    text = { Text("All") },
+                    leadingIcon = { Checkbox(checked = ui.groups.isEmpty(), onCheckedChange = null) },
+                    onClick = { ui.clear(); onChange() },
+                )
+                HorizontalDivider()
+                FilterGroups.ALL.forEach { g ->
+                    DropdownMenuItem(
+                        text = { Text(g.label) },
+                        enabled = g.enabled,
+                        leadingIcon = { Checkbox(checked = g.label in ui.groups, onCheckedChange = null, enabled = g.enabled) },
+                        trailingIcon = if (g.enabled) null else ({ Text("Soon", style = MaterialTheme.typography.labelSmall) }),
+                        onClick = { ui.toggleGroup(g.label); onChange() },
+                    )
+                }
             }
+        }
+        ui.visibleOptions.forEach { o ->
+            FilterPill(o.label, o.label in ui.options) { ui.toggleOption(o.label); onChange() }
         }
     }
 }
 
 @Composable
-private fun FilterPill(text: String, selected: Boolean, accent: Color, onClick: () -> Unit) {
+private fun FilterPill(text: String, selected: Boolean, chevron: Boolean = false, open: Boolean = false, onClick: () -> Unit) {
     val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
     Surface(
         shape = CircleShape,
-        color = if (selected) accent else MaterialTheme.colorScheme.surface,
+        color = if (selected) Royal else MaterialTheme.colorScheme.surface,
         contentColor = fg,
         shadowElevation = 3.dp,
         border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Text(text, Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        Row(
+            Modifier.clickable(onClick = onClick).padding(start = 14.dp, end = if (chevron) 8.dp else 14.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            if (chevron) { Spacer(Modifier.width(2.dp)); Chevron(fg, open) }
+        }
+    }
+}
+
+@Composable
+private fun Chevron(color: Color, open: Boolean) {
+    Canvas(Modifier.size(18.dp).rotate(if (open) 180f else 0f)) {
+        val w = size.width; val h = size.height
+        val p = Path().apply { moveTo(w * 0.25f, h * 0.40f); lineTo(w * 0.5f, h * 0.65f); lineTo(w * 0.75f, h * 0.40f) }
+        drawPath(p, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
