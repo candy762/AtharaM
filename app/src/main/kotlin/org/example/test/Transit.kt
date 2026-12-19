@@ -112,7 +112,7 @@ object Transit {
     fun byId(id: String): Terminal? = terminals[id]
 
     // =====================================================================================  style
-    /** Call AFTER Detail.addLayers / Infra.addLayer / ensureBuildingGround so the ordering below is right. */
+    /** Call AFTER Detail.addLayers / Infra.addLayer / Buildings.addUnderlay so the ordering below is right. */
     fun addLayers(style: Style) {
         pushedStyle = null
         if (style.getSource(LOTS_SRC) == null)

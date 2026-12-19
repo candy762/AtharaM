@@ -647,6 +647,12 @@ function tweakStyle() {
     if (l.type === 'fill-extrusion' && l.id.includes('building')) {
       const sl = map.getLayer(l.id);
       map.setLayerZoomRange(l.id, sl?.minzoom ?? 0, 24); // buildings never switch off at street zoom
+      // same building look as the native screen (Buildings.kt): height-graded cool gray, solid, shaded walls
+      const H = ['to-number', ['coalesce', ['get', 'render_height'], 0], 0];
+      map.setPaintProperty(l.id, 'fill-extrusion-color', ['interpolate', ['linear'], H,
+        0, '#DDE2E8', 20, '#D3D8DE', 60, '#C6CED7', 150, '#B4BEC9']);
+      map.setPaintProperty(l.id, 'fill-extrusion-opacity', 1);
+      map.setPaintProperty(l.id, 'fill-extrusion-vertical-gradient', true);
     }
   }
   addBuildingAO();

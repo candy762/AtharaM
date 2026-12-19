@@ -38,3 +38,20 @@ While selected, the pin keeps a gentle idle sway (`SWAY_*` in PinAnim.kt), about
 Slate-blue highways/arterials, white local streets with light-gray borders, light-cyan water, mint parks,
 cool off-white background and land blocks. Applied on top of Liberty by matching layer ids / source-layers;
 edit the colour constants at the top of either file.
+
+## Building display (Buildings.kt, and tweakStyle() in assets/map/index.html)
+One definition for all buildings: real height from `render_height` (base from `render_min_height`, `hide_3d` stays flat),
+solid opaque cool gray that darkens with height (#DDE2E8 low -> #B4BEC9 towers; edit `TONES`), shaded walls via vertical
+gradient, soft contact shadow on the ground, flat light-gray footprints below zoom 14, and a gray underlay that hides roof
+glitches. Extrusions stay on at every zoom. Indoor mode still hides every layer whose id contains "building".
+
+## Add my business (OwnerBuildings.kt, OwnerCapture.kt)
+Button "Add my business" (bottom-left of the map). Step 1: trace the outline by tapping corners on the map (view goes flat and
+close) or by standing at a corner and tapping "I'm at a corner" (refused when GPS accuracy is worse than 25 m). Needs 3+
+corners, 6 m2 to 30,000 m2, no self-crossing. Step 2: name, category, storeys (3 m each), roof (flat / gabled / hip, drawn as
+stacked shrinking slabs), entrance (snaps to the outline), with a live 3D preview in the normal building style.
+Save puts a business pin at the entrance (else the centre) and keeps the building in SharedPreferences `owner_buildings`
+(this phone only; every record has `verified=false` and `source` so a future sync + business-badge check can use the same format).
+Tap a saved building to Edit or Delete. Imported buildings fully inside the traced outline (grown by 2.5 m) are hidden with the
+style `within` filter in `Buildings.hideWithin`; if a renderer rejects that filter the imported shape just stays visible.
+Not built yet: dragging corners, GPS averaging, AR walk-around, photo/video reconstruction, sync, verification.

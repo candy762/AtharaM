@@ -136,109 +136,10 @@ private fun formatDistance(m: Double): String = when {
     else -> "${Math.round(m / 1000)} km"
 }
 
-/** Adds extruded buildings if the style has an OpenMapTiles source but no 3D layer yet. */
-private fun ensureBuildings3D(style: Style) {
-    if (style.getSource("openmaptiles") == null) return
-    if (style.layers.any { it.id == "building-3d" || it.id == "buildings-3d" }) return
-    val layer = FillExtrusionLayer("buildings-3d", "openmaptiles").withSourceLayer("building")
-    layer.minZoom = 14f
-    layer.setProperties(
-        fillExtrusionColor(AColor.rgb(205, 200, 195)),
-        fillExtrusionHeight(Expression.get("render_height")),
-        fillExtrusionBase(Expression.get("render_min_height")),
-        fillExtrusionOpacity(0.85f),
-    )
-    style.addLayer(layer)
-}
-
-/** Make sure no building extrusion layer switches itself off at high (street-level) zoom. */
-private fun keepExtrusionsVisible(style: Style) {
-    style.layers.filterIsInstance<FillExtrusionLayer>()
-        .filter { it.id.contains("building") }
-        .forEach { it.maxZoom = 24f }
-}
-
-/**
- * Buildings are solid, opaque light gray (#D3D8DE). Zoomed out (before the 3D blocks appear) they are
- * flat filled squares from the style's own 2D building layer; zoomed in they are 3D blocks with real height.
- */
-private fun solidBuildings(style: Style) {
-    style.layers.filterIsInstance<org.maplibre.android.style.layers.FillLayer>()
-        .filter { it.id.contains("building") && it.id != BUILDING_GROUND }
-        .forEach {
-            it.maxZoom = 24f // the 2D footprint no longer fades away at the zoom where the 3D blocks start
-            it.setProperties(
-                fillColor(AColor.parseColor("#D3D8DE")),
-                fillOutlineColor(AColor.parseColor("#D3D8DE")), // no light outline: a plain filled square
-                fillOpacity(1f),
-            )
-        }
-    style.layers.filterIsInstance<FillExtrusionLayer>()
-        .filter { it.id.contains("building") }
-        .forEach {
-            it.setProperties(
-                fillExtrusionColor(AColor.parseColor("#D3D8DE")),
-                fillExtrusionOpacity(1f),
-            )
-        }
-}
-
 /** Hides MapLibre's compass widget for good (disabling it via UiSettings can leave its view on screen). */
 private fun hideCompassView(v: android.view.View) {
     if (v is org.maplibre.android.maps.widgets.CompassView) { v.isEnabled = false; v.visibility = android.view.View.GONE; return }
     if (v is ViewGroup) for (i in 0 until v.childCount) hideCompassView(v.getChildAt(i))
-}
-
-private const val BUILDING_GROUND = "building-ground-fill"
-
-/**
- * Safety net for roof glitches: a flat, opaque gray fill of every building footprint on the ground,
- * right beneath the extrusions. If a roof triangle fails to draw (bad polygon, coplanar parts), the viewer
- * sees gray instead of the white / park colour showing through. Same colour as the walls, so a healthy
- * roof is unaffected.
- */
-private fun ensureBuildingGround(style: Style) {
-    if (style.getSource("openmaptiles") == null) return
-    if (style.getLayer(BUILDING_GROUND) != null) return
-    val ext = style.layers.firstOrNull { it is FillExtrusionLayer && it.id.contains("building") } as? FillExtrusionLayer ?: return
-    val fill = org.maplibre.android.style.layers.FillLayer(BUILDING_GROUND, "openmaptiles").withSourceLayer("building")
-    fill.minZoom = 14f // only where the 3D blocks are; the 2D layer above covers lower zooms
-    fill.setProperties(
-        fillColor(AColor.parseColor("#B9C1C9")), // a bit darker than the roofs so it reads as shade, not as a hole
-        fillOpacity(1f),
-        fillAntialias(false),
-    )
-    runCatching { ext.filter?.let { fill.setFilter(it) } }
-    style.addLayerBelow(fill, ext.id)
-}
-
-private const val CONTACT_SHADOW = "building-contact-shadow"
-
-/**
- * Cheap "ambient occlusion": a soft, blurred dark halo along building footprints at ground
- * level, drawn beneath the building extrusions. Approximates contact shadows only; it does
- * not shade wall corners. Works with whichever building extrusion layer the style provides.
- */
-private fun ensureContactShadow(style: Style) {
-    if (style.getSource("openmaptiles") == null) return
-    if (style.getLayer(CONTACT_SHADOW) != null) return
-    val ext = style.layers.firstOrNull { it is FillExtrusionLayer && it.id.contains("building") } as? FillExtrusionLayer ?: return
-    val shadow = LineLayer(CONTACT_SHADOW, "openmaptiles").withSourceLayer("building").withProperties(
-        lineColor(AColor.BLACK),
-        lineOpacity(0.18f),
-        lineBlur(6f),
-        lineJoin(Property.LINE_JOIN_ROUND), // mitre joins were drawing black spikes at every corner
-        lineCap(Property.LINE_CAP_ROUND),
-        lineWidth(
-            Expression.interpolate(
-                Expression.linear(), Expression.zoom(),
-                Expression.stop(15, 3f), Expression.stop(19, 14f),
-            )
-        ),
-    )
-    // only outline buildings that are really extruded, so no shadow appears under a missing building
-    runCatching { ext.filter?.let { shadow.setFilter(it) } }
-    style.addLayerBelow(shadow, ext.id)
 }
 
 private fun addPinsLayer(style: Style) {
@@ -359,6 +260,12 @@ fun MapScreen() {
     var selected by remember { mutableStateOf<Pin?>(null) }
     val filterUi = remember { FilterUi(PoiFilter.options) }                                // always-visible category pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
+    val capture = remember { CaptureState() }                          // "Add my business": trace a building outline
+    val ownerBuildings = remember { mutableStateListOf<OwnerBuilding>().apply { addAll(OwnerStore.load(context)) } }
+    var nextOwnerId by remember { mutableLongStateOf((ownerBuildings.maxOfOrNull { it.id } ?: 0L) + 1L) }
+    var selectedOwnerId by remember { mutableStateOf<Long?>(null) }
+    var confirmDeleteOwner by remember { mutableStateOf<OwnerBuilding?>(null) }
+    var gpsAcc by remember { mutableStateOf<Float?>(null) }
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
 
     var showModels by remember { mutableStateOf(false) }
@@ -422,7 +329,17 @@ fun MapScreen() {
                 saveCamera(context, m.cameraPosition)
             }
             m.addOnMapClickListener { latLng ->
+                // tracing a building: taps place corners / the entrance and do nothing else
+                if (capture.active) { capture.onMapTap(latLng); return@addOnMapClickListener true }
                 val pt = m.projection.toScreenLocation(latLng)
+                // tap an owner-traced building: show its card
+                val st0 = m.style
+                if (st0 != null && st0.getLayer(OwnerShapes.SAVED_WALLS) != null) {
+                    val ob = m.queryRenderedFeatures(pt, OwnerShapes.SAVED_WALLS, OwnerShapes.SAVED_ROOF).firstOrNull()
+                    val oid = ob?.getNumberProperty("id")?.toLong()
+                    if (oid != null) { selected = null; selectedOwnerId = oid; return@addOnMapClickListener true }
+                }
+                selectedOwnerId = null
                 // tap a pin: it tilts in 3D (tap it again, or the empty map, to tilt it back). Nothing else for now.
                 val st = m.style
                 val hit = if (st == null) null else m.queryRenderedFeatures(pt, *PinAnim.tapLayers(st))
@@ -436,6 +353,7 @@ fun MapScreen() {
                 hit != null
             }
             m.addOnMapLongClickListener { latLng ->
+                if (capture.active) return@addOnMapLongClickListener true
                 addPin("Dropped pin", latLng.latitude, latLng.longitude); true
             }
         }
@@ -445,17 +363,15 @@ fun MapScreen() {
     LaunchedEffect(map) {
         val m = map ?: return@LaunchedEffect
         m.setStyle(Style.Builder().fromUri(LIBERTY_STYLE)) { style ->
-            ensureBuildings3D(style)
-            keepExtrusionsVisible(style)
-            solidBuildings(style)
+            Buildings.apply(style) // 3D blocks, height-graded colour, underlay + contact shadow (see Buildings.kt)
             MapPalette.apply(style) // slate / white / cyan / mint / off-white palette
-            ensureContactShadow(style)
             Indoor.addLayers(style)
             Infra.addLayer(style) // real bridges / tunnels / stairs + curved props
             addPinsLayer(style)
             Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
-            ensureBuildingGround(style) // gray underlay beneath the extrusions (hides roof glitches)
+            Buildings.addUnderlay(style) // gray underlay beneath the extrusions (hides roof glitches)
             Transit.addLayers(style) // shaded terminal lots + route lines / tricycle zones
+            OwnerShapes.addLayers(style) // owner-traced buildings + the live tracing draft (see OwnerBuildings.kt)
             styleVersion++
         }
     }
@@ -512,7 +428,34 @@ fun MapScreen() {
     // --- indoor mode: venue visibility, selected floor, hide outdoor buildings
     LaunchedEffect(styleVersion, indoor, level, venue) {
         if (styleVersion == 0) return@LaunchedEffect
-        map?.getStyle { Indoor.apply(it, indoor, level, venue) }
+        map?.getStyle { Indoor.apply(it, indoor, level, venue); OwnerShapes.setVisible(it, !indoor) }
+    }
+
+    // --- owner-traced buildings: draw saved ones (the one being edited is hidden) and hide the imported ones they replace
+    LaunchedEffect(styleVersion, ownerBuildings.toList(), capture.editingId) {
+        if (styleVersion == 0) return@LaunchedEffect
+        map?.getStyle { OwnerShapes.showSaved(it, ownerBuildings.filter { b -> b.id != capture.editingId }) }
+    }
+
+    // --- the outline being traced, plus a 3D preview from the details step on
+    LaunchedEffect(styleVersion, capture.active, capture.step, capture.corners.toList(), capture.entrance, capture.storeys, capture.roof) {
+        if (styleVersion == 0) return@LaunchedEffect
+        map?.getStyle { st ->
+            if (capture.active) OwnerShapes.showDraft(st, capture.corners.toList(), capture.entrance, capture.storeys,
+                capture.roof, capture.step == CaptureState.Step.DETAILS)
+            else OwnerShapes.clearDraft(st)
+        }
+    }
+
+    // --- GPS accuracy readout while tracing
+    LaunchedEffect(capture.active, map, hasLocation) {
+        while (capture.active) {
+            gpsAcc = runCatching {
+                map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation
+                    ?.takeIf { it.hasAccuracy() }?.accuracy
+            }.getOrNull()
+            kotlinx.coroutines.delay(1000)
+        }
     }
 
     // --- user location: show the blue dot, and center on the user ONCE (no continuous following)
@@ -575,6 +518,62 @@ fun MapScreen() {
             CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).tilt(TILT_3D).build()
         ), 1500)
     }
+
+    // ---- "Add my business": trace the outline, enter details, save on this phone
+    fun cameraTo(target: LatLng?, zoom: Double, tilt: Double) {
+        val m = map ?: return
+        val b = CameraPosition.Builder(m.cameraPosition).zoom(zoom).tilt(tilt)
+        if (target != null) b.target(target)
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(b.build()), 800)
+    }
+
+    fun startCapture(edit: OwnerBuilding? = null) {
+        val m = map ?: return
+        selected = null; selectedOwnerId = null
+        if (transitUi.terminal != null) Transit.clear(m, transitUi)
+        PinAnim.onTap(scope, m, null)
+        capture.begin(edit)
+        if (m.locationComponent.isLocationComponentActivated) m.locationComponent.cameraMode = CameraMode.NONE
+        val here = runCatching { m.locationComponent.takeIf { it.isLocationComponentActivated }?.lastKnownLocation }.getOrNull()
+        val target = edit?.let { OwnerGeo.centroid(it.corners) }
+            ?: here?.let { LatLng(it.latitude, it.longitude) } ?: m.cameraPosition.target
+        cameraTo(target, 19.5, 0.0) // flat and close: easiest to tap corners accurately
+    }
+
+    fun captureGpsCorner() {
+        val loc = runCatching { map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation }.getOrNull()
+        when {
+            loc == null -> capture.message = "No GPS fix yet. Turn on location, or tap the corner on the map."
+            loc.hasAccuracy() && loc.accuracy > 25f ->
+                capture.message = "GPS is only accurate to ±${loc.accuracy.toInt()} m here. Move to open sky, or tap the corner on the map."
+            else -> capture.addCorner(LatLng(loc.latitude, loc.longitude))
+        }
+    }
+
+    fun captureNext() {
+        OwnerGeo.validate(capture.corners.toList())?.let { capture.message = it; return }
+        capture.message = null; capture.step = CaptureState.Step.DETAILS
+        cameraTo(OwnerGeo.centroid(capture.corners.toList()), maxOf(map?.cameraPosition?.zoom ?: 18.5, 18.5), 55.0)
+    }
+
+    fun captureSave() {
+        val corners = capture.corners.toList()
+        OwnerGeo.validate(corners)?.let { capture.message = it; return }
+        val id = capture.editingId ?: nextOwnerId++
+        val b = OwnerBuilding(id, capture.name.trim(), capture.category, capture.storeys, capture.roof, corners, capture.entrance,
+            System.currentTimeMillis())
+        val i = ownerBuildings.indexOfFirst { it.id == id }
+        if (i >= 0) ownerBuildings[i] = b else {
+            ownerBuildings.add(b)
+            val at = b.entrance ?: OwnerGeo.centroid(corners) // the business pin goes at the door, else the middle
+            addPin(b.name, at.latitude, at.longitude)
+        }
+        OwnerStore.save(context, ownerBuildings.toList())
+        capture.end()
+        cameraTo(null, maxOf(map?.cameraPosition?.zoom ?: 18.0, 18.0), TILT_3D)
+    }
+
+    fun captureCancel() { capture.end(); cameraTo(null, map?.cameraPosition?.zoom ?: 18.0, TILT_3D) }
 
     /** A text search starts fresh: reset the picked pills and the map filter, and drop the selected pin. */
     fun resetFilters() {
@@ -668,8 +667,8 @@ fun MapScreen() {
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
 
-        // ---- search bar + results
-        Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
+        // ---- search bar + results (hidden while tracing a building)
+        if (!capture.active) Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth()
@@ -826,6 +825,51 @@ fun MapScreen() {
                 }
             }) { Text(if (indoor) "Out" else "In") }
             SmallFloatingActionButton(onClick = { showModels = true }) { Text("GLB") }
+        }
+
+        // ---- "Add my business": entry button, tracing banner + panel, owner building card
+        if (!capture.active && !indoor && selected == null && transitUi.terminal == null && selectedOwnerId == null) {
+            ExtendedFloatingActionButton(
+                onClick = { startCapture() },
+                modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(16.dp),
+            ) { Text("Add my business") }
+        }
+        if (capture.active) {
+            CaptureBanner(capture, Modifier.align(Alignment.TopCenter).statusBarsPadding())
+            CapturePanel(
+                capture, gpsAcc,
+                onGpsCorner = { captureGpsCorner() },
+                onNext = { captureNext() },
+                onBack = {
+                    capture.step = CaptureState.Step.TRACE; capture.pickingEntrance = false; capture.message = null
+                    cameraTo(null, maxOf(map?.cameraPosition?.zoom ?: 19.0, 19.0), 0.0)
+                },
+                onSave = { captureSave() },
+                onCancel = { captureCancel() },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding(),
+            )
+        } else if (selected == null && transitUi.terminal == null) ownerBuildings.firstOrNull { it.id == selectedOwnerId }?.let { b ->
+            OwnerBuildingCard(
+                b,
+                onEdit = { startCapture(b) },
+                onDelete = { confirmDeleteOwner = b },
+                onClose = { selectedOwnerId = null },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+            )
+        }
+        confirmDeleteOwner?.let { b ->
+            AlertDialog(
+                onDismissRequest = { confirmDeleteOwner = null },
+                title = { Text("Delete “${b.name}”?") },
+                text = { Text("The traced building is removed from this phone and the imported shape comes back. Its pin stays until you remove it.") },
+                confirmButton = {
+                    TextButton({
+                        ownerBuildings.remove(b); OwnerStore.save(context, ownerBuildings.toList())
+                        selectedOwnerId = null; confirmDeleteOwner = null
+                    }) { Text("Delete") }
+                },
+                dismissButton = { TextButton({ confirmDeleteOwner = null }) { Text("Cancel") } },
+            )
         }
 
         // ---- floor selector (indoor mode only)
