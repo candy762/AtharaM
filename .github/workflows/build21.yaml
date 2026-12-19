@@ -77,13 +77,17 @@ jobs:
         continue-on-error: true
         run: echo "release=$(python scripts/build_missing_buildings.py --print-release)" >> "$GITHUB_OUTPUT"
 
+      - name: Make cache-safe area key
+        id: bbox
+        run: echo "key=${FOOTPRINT_BBOX//,/_}" >> "$GITHUB_OUTPUT"
+
       - name: Cache suggested-buildings data
         id: footprints-cache
         if: steps.overture.outputs.release != ''
         uses: actions/cache@v4
         with:
           path: app/src/main/assets/map/data
-          key: footprints-${{ steps.overture.outputs.release }}-${{ env.FOOTPRINT_BBOX }}-${{ hashFiles('scripts/build_missing_buildings.py') }}
+          key: footprints-${{ steps.overture.outputs.release }}-${{ steps.bbox.outputs.key }}-${{ hashFiles('scripts/build_missing_buildings.py') }}
 
       - name: Cache tippecanoe
         id: tippecanoe-cache
