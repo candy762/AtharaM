@@ -263,7 +263,7 @@ object Detail {
         all.addAll(userPins)
         all.addAll(transitPins)
         if (zoom >= 18.0) all.addAll(osmPins.values) // entrances / parking points only when close
-        val key = "${all.size}:${all.sumOf { (it.key + it.name).hashCode().toLong() }}"
+        val key = "${all.size}:${all.sumOf { (it.key + it.name + it.cat + it.lat + it.lon).hashCode().toLong() }}"
         if (pushedStyle !== style || key != pushedPinsKey) {
             val out = ArrayList<Feature>(all.size)
             for (p in all) out.add(Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).also {

@@ -52,7 +52,7 @@ fun openStatus(pin: Pin, now: LocalTime = LocalTime.now()): String {
 @Composable
 fun BusinessDialog(pin: Pin, onSave: (Pin) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(if (pin.title == "Dropped pin") "" else pin.title) }
-    var cat by remember { mutableStateOf(pin.category.ifEmpty { "other" }) }
+    var cat by remember { mutableStateOf(pin.category) } // "" = plain dropped pin (red)
     var opens by remember { mutableStateOf(pin.opens) }
     var closes by remember { mutableStateOf(pin.closes) }
     var phone by remember { mutableStateOf(pin.phone) }
@@ -62,13 +62,13 @@ fun BusinessDialog(pin: Pin, onSave: (Pin) -> Unit, onDismiss: () -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Business details") },
+        title = { Text("Edit pin") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Business name") }, singleLine = true,
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    BUSINESS_CATEGORIES.forEach { (label, key) ->
+                    (listOf("Plain pin" to "") + BUSINESS_CATEGORIES).forEach { (label, key) ->
                         FilterChip(selected = cat == key, onClick = { cat = key }, label = { Text(label) })
                     }
                 }

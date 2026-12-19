@@ -1,0 +1,43 @@
+# Building outlines under dropped pins (auto-detected from imagery)
+
+Every dropped pin gets a building outline that stays on the map (teal fill + line, just under the pin symbols).
+Code: `Footprints.kt`. The outline is stored on the pin (`Pin.outline`, "lon,lat;lon,lat;...") in SharedPreferences.
+
+**Status: not compiled or run on a device.** The polygon geometry (trace / simplify / snap to right angles) was prototyped
+and checked on synthetic masks; the model and imagery parts need a first run on a phone.
+
+## When it runs
+- A pin is dropped (long-press, or a picked search result): detection starts in the background, outline appears a few seconds later.
+- A pin is dragged off its building: the old outline is removed and the new spot is detected. Dragged within the building: kept.
+- Card buttons: **Detect outline / Re-detect / Clear outline**.
+- Nothing runs until the two model files below exist. Automatic runs stay silent when it can't work; the buttons show why.
+
+## Pipeline
+1. 3x3 imagery tiles around the pin (zoom 19, falls back to 18) are stitched into a 768 px square.
+2. SAM (promptable segmentation, ONNX Runtime, on device) is run with the pin as a positive click.
+3. The mask region under the pin -> outer outline -> Douglas-Peucker (`SIMPLIFY_PX`) -> edges near the building's own axes
+   are snapped to them (`SNAP_RAD`) -> lon/lat.
+4. Rejected when: nothing under the pin, shape touches the imagery edge, area < 12 m2 or > 30,000 m2.
+
+## One-time setup
+**Models** (not bundled; ~50 MB+). Put two files in `<app files dir>/offline/models/` or, easier,
+`/sdcard/Android/data/org.example.test/files/offline/models/` (adb push, no root):
+- `sam_encoder.onnx`: input = normalized float32 `1x3x1024x1024` (mean 123.675/116.28/103.53, std 58.395/57.12/57.375, no built-in
+  preprocessing); output = image embeddings (`1x256x64x64`).
+- `sam_decoder.onnx`: the standard SAM prompt-decoder export: inputs `image_embeddings, point_coords, point_labels, mask_input,
+  has_mask_input, orig_im_size`; outputs `masks` (+ optional `iou_predictions`).
+A small SAM variant (MobileSAM, EdgeSAM) is the right size for a phone; export it with a SAM ONNX exporter such as
+`samexporter` and check the two specs above. Encoder inference is a few seconds on a mid-range phone.
+
+**Imagery.** Default tiles are Esri World Imagery (`DEFAULT_IMAGERY`). That is fine for trying it out, but check Esri's terms
+before shipping (production use needs an ArcGIS licence / key). Do **not** use Google or Bing imagery: their terms forbid
+machine-extracting data from it. Use licensed imagery, or open aerial where it exists (national orthophoto programmes, NAIP in the US).
+Put your own `{z}/{x}/{y}` template on one line in `offline/imagery.txt` next to the `models` folder; no rebuild needed.
+
+## Limits worth knowing
+- Imagery is taken from straight above, so tall buildings are outlined at roof level, shifted from the true footprint.
+- Shadows, trees over roofs, and tightly packed or attached buildings produce merged / partial shapes: tap Re-detect after nudging
+  the pin to the middle of the roof. There is no hand-editing of the outline yet.
+- Needs internet for the imagery (tiles are not cached).
+- Outlines are drawn under the pin symbols but may sit beneath the basemap's 3D buildings where the basemap already has one.
+- Detected outlines are model output, not survey data. Don't present them as official boundaries.

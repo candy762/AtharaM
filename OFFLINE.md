@@ -38,3 +38,6 @@ While selected, the pin keeps a gentle idle sway (`SWAY_*` in PinAnim.kt), about
 Slate-blue highways/arterials, white local streets with light-gray borders, light-cyan water, mint parks,
 cool off-white background and land blocks. Applied on top of Liberty by matching layer ids / source-layers;
 edit the colour constants at the top of either file.
+
+## Building outlines under pins
+Auto-detected from aerial imagery with an on-device model. Needs two model files and an imagery source: see FOOTPRINTS.md.

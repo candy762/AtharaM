@@ -66,6 +66,7 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.maplibre.android)
     implementation(libs.androidx.webkit)
+    implementation(libs.onnxruntime.android) // on-device building-outline detector (Footprints.kt)
     debugImplementation(libs.androidx.ui.tooling)
 }
 

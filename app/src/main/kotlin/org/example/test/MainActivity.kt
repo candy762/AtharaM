@@ -8,6 +8,10 @@ import android.content.Context
 import android.location.Location
 import android.os.Bundle
 import android.os.Looper
+import android.graphics.PointF
+import android.graphics.RectF
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -93,6 +97,7 @@ data class Pin(
     val id: Long, val title: String, val lat: Double, val lon: Double,
     val category: String = "", val opens: String = "", val closes: String = "",
     val phone: String = "", val notes: String = "", val building: String = "",
+    val outline: String = "", // building outline, "lon,lat;lon,lat;..." (auto-detected from imagery, see Footprints.kt)
 )
 data class SearchHit(val name: String, val lat: Double, val lon: Double, val distanceM: Double? = null)
 
@@ -286,6 +291,26 @@ private fun List<Pin>.toCollection(zoom: Double): FeatureCollection {
     })
 }
 
+/** State of a dropped pin being dragged (long-press it, then move the finger). [pinId] < 0 = no drag. */
+private class PinDrag {
+    var pinId = -1L
+    var dx = 0f; var dy = 0f          // finger minus pin tip, in px, so the pin does not jump under the finger
+    var mapCancelled = false          // the map's own gesture detector got a CANCEL, so it stops panning
+    fun reset() { pinId = -1L; mapCancelled = false }
+}
+
+/** The dropped pin under [pt] (generous finger-sized box; the icon is anchored at its tip, so the box reaches up to the head). */
+private fun findDroppedPin(m: MapLibreMap, pt: PointF, pins: List<Pin>, density: Float): Pin? {
+    val st = m.style ?: return null
+    val r = 28f * density
+    val box = RectF(pt.x - r, pt.y - 2f * r, pt.x + r, pt.y + r)
+    val pid = m.queryRenderedFeatures(box, *PinAnim.tapLayers(st))
+        .mapNotNull { PinAnim.normalize(it)?.getStringProperty("pid") }
+        .firstOrNull { it.startsWith("drop:") } ?: return null
+    val id = pid.removePrefix("drop:").toLongOrNull() ?: return null
+    return pins.firstOrNull { it.id == id }
+}
+
 private const val KEY_PINS = "saved_pins"
 
 private fun savePins(ctx: Context, pins: List<Pin>) {
@@ -293,7 +318,7 @@ private fun savePins(ctx: Context, pins: List<Pin>) {
     pins.forEach {
         arr.put(JSONObject().put("id", it.id).put("title", it.title).put("lat", it.lat).put("lon", it.lon)
             .put("category", it.category).put("opens", it.opens).put("closes", it.closes)
-            .put("phone", it.phone).put("notes", it.notes).put("building", it.building))
+            .put("phone", it.phone).put("notes", it.notes).put("building", it.building).put("outline", it.outline))
     }
     ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).edit().putString(KEY_PINS, arr.toString()).apply()
 }
@@ -304,7 +329,7 @@ private fun loadPins(ctx: Context): List<Pin> = runCatching {
         val o = arr.getJSONObject(it)
         Pin(o.getLong("id"), o.getString("title"), o.getDouble("lat"), o.getDouble("lon"),
             o.optString("category"), o.optString("opens"), o.optString("closes"),
-            o.optString("phone"), o.optString("notes"), o.optString("building"))
+            o.optString("phone"), o.optString("notes"), o.optString("building"), o.optString("outline"))
     }
 }.getOrDefault(emptyList())
 
@@ -368,6 +393,8 @@ fun MapScreen() {
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }
+    val drag = remember { PinDrag() }
+    var detecting by remember { mutableStateOf<Long?>(null) } // pin id whose outline is being detected
     var editing by remember { mutableStateOf<Pin?>(null) } // business editor dialog
     val filterUi = remember { FilterUi(PoiFilter.options) }                                // always-visible category pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
@@ -406,9 +433,35 @@ fun MapScreen() {
         onDispose { lifecycle.removeObserver(observer) }
     }
 
+    /** Detects the building outline under a pin from aerial imagery and stores it on the pin. [quiet]: no toast when it can't. */
+    fun detectOutline(id: Long, quiet: Boolean = false) {
+        val p = pins.firstOrNull { it.id == id } ?: return
+        if (detecting != null) return
+        if (!Footprints.ready(context)) {
+            if (!quiet) android.widget.Toast.makeText(context, Footprints.SETUP_HINT, android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        detecting = id
+        scope.launch {
+            val res = Footprints.detect(context, p.lat, p.lon)
+            detecting = null
+            val i = pins.indexOfFirst { it.id == id }
+            if (i < 0 || pins[i].lat != p.lat || pins[i].lon != p.lon) return@launch // removed or moved meanwhile: result is stale
+            when (res) {
+                is Footprints.Outcome.Ok -> {
+                    pins[i] = pins[i].copy(outline = Footprints.encode(res.ring))
+                    if (selected?.id == id) selected = pins[i]
+                }
+                is Footprints.Outcome.Fail ->
+                    if (!quiet) android.widget.Toast.makeText(context, res.msg, android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     fun addPin(title: String, lat: Double, lon: Double, building: String = ""): Pin {
         val p = Pin(nextId++, title, lat, lon, building = building)
         pins.add(p); selected = p
+        detectOutline(p.id, quiet = true) // outline appears a few seconds later, when the detector is set up
         return p
     }
 
@@ -439,7 +492,12 @@ fun MapScreen() {
                 val st = m.style
                 val hit = if (st == null) null else m.queryRenderedFeatures(pt, *PinAnim.tapLayers(st))
                     .firstOrNull { PinAnim.normalize(it) != null }
+                val hitPid = hit?.let { PinAnim.normalize(it) }?.getStringProperty("pid")
+                val wasSelected = PinAnim.current
                 PinAnim.onTap(scope, m, hit)
+                // a dropped pin opens its card (move / edit / remove); tapping it again, another pin or the empty map closes it
+                selected = if (hitPid != null && hitPid.startsWith("drop:") && hitPid != wasSelected)
+                    pins.firstOrNull { it.id == hitPid.removePrefix("drop:").toLongOrNull() } else null
                 // a terminal pin: show where its vehicles go; anything else (or empty map) clears the route
                 val pid = hit?.let { PinAnim.normalize(it) }?.getStringProperty("pid")
                 if (pid != null && pid.startsWith("transit:"))
@@ -448,7 +506,47 @@ fun MapScreen() {
                 hit != null
             }
             m.addOnMapLongClickListener { latLng ->
-                addPin("Dropped pin", latLng.latitude, latLng.longitude, Suggested.buildingAt(m, latLng)); true
+                val pt = m.projection.toScreenLocation(latLng)
+                val grabbed = findDroppedPin(m, pt, pins, context.resources.displayMetrics.density)
+                if (grabbed != null) {
+                    // long-press ON a dropped pin: pick it up. The touch listener below moves it with the finger.
+                    PinAnim.onTap(scope, m, null) // release a tilted (selected) copy first
+                    val tip = m.projection.toScreenLocation(LatLng(grabbed.lat, grabbed.lon))
+                    drag.pinId = grabbed.id; drag.dx = pt.x - tip.x; drag.dy = pt.y - tip.y; drag.mapCancelled = false
+                    selected = null
+                    mapView.parent?.requestDisallowInterceptTouchEvent(true)
+                    mapView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                } else {
+                    addPin("Dropped pin", latLng.latitude, latLng.longitude, Suggested.buildingAt(m, latLng))
+                }
+                true
+            }
+            // While a pin is being dragged this listener swallows the touch stream, so the map does not pan under it.
+            mapView.setOnTouchListener { _, ev ->
+                if (drag.pinId < 0) return@setOnTouchListener false
+                if (!drag.mapCancelled) { // the map saw the DOWN and the long-press: tell it the gesture is over
+                    val c = MotionEvent.obtain(ev); c.action = MotionEvent.ACTION_CANCEL
+                    mapView.onTouchEvent(c); c.recycle(); drag.mapCancelled = true
+                }
+                val i = pins.indexOfFirst { it.id == drag.pinId }
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> if (i >= 0) {
+                        val ll = m.projection.fromScreenLocation(PointF(ev.x - drag.dx, ev.y - drag.dy))
+                        pins[i] = pins[i].copy(lat = ll.latitude, lon = ll.longitude)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (i >= 0) {
+                            val p = pins[i]
+                            var moved = p.copy(building = Suggested.buildingAt(m, LatLng(p.lat, p.lon))) // may sit on another building now
+                            val offBuilding = moved.outline.isEmpty() || !Footprints.contains(moved.outline, moved.lat, moved.lon)
+                            if (offBuilding) moved = moved.copy(outline = "") // left its building: drop the old outline
+                            pins[i] = moved; selected = moved // card reopens with the new coordinates
+                            if (offBuilding) detectOutline(moved.id, quiet = true) // ...and outline the new one
+                        }
+                        drag.reset()
+                    }
+                }
+                true
             }
         }
     }
@@ -467,6 +565,7 @@ fun MapScreen() {
             Infra.addLayer(style) // real bridges / tunnels / stairs + curved props
             addPinsLayer(style)
             Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
+            Footprints.addLayers(style) // auto-detected building outlines under the dropped pins
             Suggested.addLayers(style, suggested) // buildings OSM lacks (Overture, built in CI), coloured by dataset
             ensureBuildingGround(style) // gray underlay beneath the extrusions (hides roof glitches)
             Transit.addLayers(style) // shaded terminal lots + route lines / tricycle zones
@@ -482,6 +581,7 @@ fun MapScreen() {
         val m = map ?: return@LaunchedEffect
         if (styleVersion == 0) return@LaunchedEffect
         Detail.setUserPins(pins.toList()) // dropped pins use the same 3D pin as POIs
+        m.style?.let { Footprints.render(it, pins.toList()) }
         Detail.request(scope, m, m.cameraPosition.zoom)
     }
 
@@ -875,17 +975,32 @@ fun MapScreen() {
             Card(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(pin.title, style = MaterialTheme.typography.titleMedium)
-                    if (pin.category.isNotEmpty()) {
-                        Text(businessCategoryLabel(pin.category) + (openStatus(pin).let { if (it.isEmpty()) "" else " · $it" }),
-                            style = MaterialTheme.typography.bodyMedium)
-                        if (pin.phone.isNotEmpty()) Text(pin.phone, style = MaterialTheme.typography.bodySmall)
-                        if (pin.notes.isNotEmpty()) Text(pin.notes, style = MaterialTheme.typography.bodySmall)
-                    }
+                    val sub = listOf(businessCategoryLabel(pin.category), openStatus(pin)).filter { it.isNotEmpty() }.joinToString(" · ")
+                    if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodyMedium)
+                    if (pin.phone.isNotEmpty()) Text(pin.phone, style = MaterialTheme.typography.bodySmall)
+                    if (pin.notes.isNotEmpty()) Text(pin.notes, style = MaterialTheme.typography.bodySmall)
                     Text("%.5f, %.5f".format(pin.lat, pin.lon), style = MaterialTheme.typography.bodySmall)
+                    Text("Long-press the pin, then drag to move it", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
+                        if (detecting == pin.id) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("  Detecting outline…", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                            if (pin.outline.isNotEmpty()) TextButton({
+                                pins.indexOfFirst { it.id == pin.id }.let { i -> if (i >= 0) { pins[i] = pins[i].copy(outline = ""); selected = pins[i] } }
+                            }) { Text("Clear outline") }
+                            TextButton({ detectOutline(pin.id) }) { Text(if (pin.outline.isEmpty()) "Detect outline" else "Re-detect") }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton({ editing = pin }) { Text(if (pin.category.isEmpty()) "Add business" else "Edit") }
+                        TextButton({ editing = pin }) { Text("Edit") }
                         TextButton({ flyTo(pin.lat, pin.lon) }) { Text("Zoom") }
-                        TextButton({ pins.remove(pin); selected = null }) { Text("Remove") }
+                        TextButton({
+                            pins.removeAll { it.id == pin.id }; selected = null
+                            map?.let { PinAnim.onTap(scope, it, null) } // clear its tilted copy, if it was selected
+                        }) { Text("Remove") }
                         TextButton({ selected = null }) { Text("Close") }
                     }
                 }
