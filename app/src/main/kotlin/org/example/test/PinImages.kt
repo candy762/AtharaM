@@ -45,7 +45,7 @@ object PinCats {
  * Modern minimalist pin: rounded teardrop with a vertical gradient (default: light cyan -> royal blue; every other
  * category keeps its own hue, graded the same way), a clean white centre disc carrying the category glyph in the
  * category's ink colour, and a soft elevation shadow. Drawn once per category at runtime (no PNG assets) at 3x
- * (density 480): 40 x 48 dp at icon-size 1.0, which [PinSymbols.sizeBase] scales for the zoom level.
+ * (density 480): 40 x 48 dp at icon-size 1.0, which [PinSymbols.sizeBase] scales for the zoom level (never above [PinSymbols.MAX_SIZE]).
  *
  * Selected state: [makeSelected] bakes a scale-up and a blue highlight ring into the frame, so the map keeps full
  * control of placement and the tip stays planted on its spot.
@@ -252,6 +252,9 @@ object PinSymbols {
     const val LAYER = "pinimg-layer"            // dropped pins, entrances, parking points (zoom 15-19)
     const val LAYER_FULL = "pinimg-layer-full"  // same, overlap allowed from zoom 19
     private const val FULL_ZOOM = 19f
+    const val MIN_ZOOM = 15f
+    /** While a category pill is picked every matching pin of ours stays, so the layer starts earlier and never thins out. */
+    const val FILTER_MIN_ZOOM = 12f
 
     /** The basemap's own label font, so the glyphs exist in the style's font server. */
     fun font(style: Style): Array<String> = runCatching {
@@ -283,9 +286,13 @@ object PinSymbols {
             textHaloWidth(1.6f),
         )
 
+    /** Icon-size at the smallest zoom (12 and below) and at the largest (19 and above). 1.0 = 40 x 48 dp, so the biggest pin is 30 x 36 dp. */
+    const val MIN_SIZE = 0.5f
+    const val MAX_SIZE = 0.75f
+
     /** On-screen size by zoom, shared by every pin layer so the selected pin matches the one it replaces. */
     fun sizeBase(): Expression = Expression.interpolate(Expression.linear(), Expression.zoom(),
-        Expression.stop(14, 0.8f), Expression.stop(19, 1f))
+        Expression.stop(12, MIN_SIZE), Expression.stop(15, 0.62f), Expression.stop(19, MAX_SIZE))
 
     fun add(style: Style) {
         PinCats.COLOR.forEach { (cat, hex) ->
@@ -297,7 +304,7 @@ object PinSymbols {
         val image = Expression.concat(Expression.literal("pin-"), Expression.get("cat"))
         // zoomed out, pins that would collide are thinned out (lowest priority first); from zoom 19 all show
         style.addLayer(makeLayer(LAYER, SOURCE, image, font(style), overlap = false).also {
-            it.minZoom = 15f; it.maxZoom = FULL_ZOOM })
+            it.minZoom = MIN_ZOOM; it.maxZoom = FULL_ZOOM })
         style.addLayer(makeLayer(LAYER_FULL, SOURCE, image, font(style), overlap = true).also {
             it.minZoom = FULL_ZOOM })
     }

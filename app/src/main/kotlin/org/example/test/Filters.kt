@@ -3,6 +3,13 @@ package org.example.test
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
@@ -30,6 +37,8 @@ import kotlinx.coroutines.launch
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.VectorSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.Point
@@ -37,10 +46,11 @@ import org.maplibre.geojson.Point
 /**
  * One always-visible filter pill. A place matches it when its OpenMapTiles poi `class` / `subclass` is in [tags]
  * (optionally narrowed by its name, see [nameRequired] / [nameExcluded]), or when its name contains a [keywords] entry.
- * [ownPins] are the `cat` values of our own pin layers that stay visible while this pill is picked.
+ * [icon] is shown before the label on the pill. [ownPins] are the `cat` values of our own pin layers that stay visible while this pill is picked.
  */
 class FilterOption(
     val label: String,
+    val icon: ImageVector,
     val tags: List<String> = emptyList(),
     val keywords: List<String> = emptyList(),
     val nameRequired: List<String> = emptyList(),
@@ -61,42 +71,40 @@ object FilterOptions {
     private val COFFEE = listOf("coffee", "kape", "kapé", "kapihan", "espresso", "barista", "roaster", "starbucks", "dunkin")
 
     val ALL = listOf(
-        FilterOption("Hotels", tags = listOf("hotel", "motel", "resort")),
-        FilterOption("Restaurants", tags = listOf("restaurant", "fast_food", "food_court")),
-        FilterOption("Cafés", tags = listOf("cafe"), nameExcluded = COFFEE),
-        FilterOption("Coffee Shops", tags = listOf("cafe"), nameRequired = COFFEE),
-        FilterOption("Bars", tags = listOf("bar", "pub", "beer", "biergarten", "nightclub")),
-        FilterOption("Bakeries", tags = listOf("bakery"), keywords = listOf("bakery", "panaderia", "bakeshop")),
-        FilterOption("Tourist Attractions", tags = listOf("attraction", "viewpoint", "monument", "castle", "ruins", "zoo",
+        FilterOption("Hotels", Icons.Rounded.Hotel, tags = listOf("hotel", "motel", "resort")),
+        FilterOption("Restaurants", Icons.Rounded.Restaurant, tags = listOf("restaurant", "fast_food", "food_court")),
+        FilterOption("Cafés", Icons.Rounded.LocalCafe, tags = listOf("cafe"), keywords = COFFEE),
+        FilterOption("Bars", Icons.Rounded.LocalBar, tags = listOf("bar", "pub", "beer", "biergarten", "nightclub")),
+        FilterOption("Bakeries", Icons.Rounded.BakeryDining, tags = listOf("bakery"), keywords = listOf("bakery", "panaderia", "bakeshop")),
+        FilterOption("Tourist Attractions", Icons.Rounded.Attractions, tags = listOf("attraction", "viewpoint", "monument", "castle", "ruins", "zoo",
             "theme_park", "aquarium", "artwork", "memorial", "landmark")),
-        FilterOption("Museums", tags = listOf("museum", "gallery", "art_gallery")),
-        FilterOption("Beaches", tags = listOf("beach"), keywords = listOf("beach")),
-        FilterOption("Parks", tags = listOf("park", "playground", "garden", "dog_park", "nature_reserve", "picnic_site")),
-        FilterOption("Shopping Malls", tags = listOf("mall", "department_store"), keywords = listOf("mall")),
-        FilterOption("Supermarkets", tags = listOf("supermarket", "grocery"), keywords = listOf("supermarket")),
-        FilterOption("Convenience Stores", tags = listOf("convenience"),
+        FilterOption("Museums", Icons.Rounded.Museum, tags = listOf("museum", "gallery", "art_gallery")),
+        FilterOption("Beaches", Icons.Rounded.BeachAccess, tags = listOf("beach"), keywords = listOf("beach")),
+        FilterOption("Parks", Icons.Rounded.Park, tags = listOf("park", "playground", "garden", "dog_park", "nature_reserve", "picnic_site")),
+        FilterOption("Shopping Malls", Icons.Rounded.LocalMall, tags = listOf("mall", "department_store"), keywords = listOf("mall")),
+        FilterOption("Supermarkets", Icons.Rounded.LocalGroceryStore, tags = listOf("supermarket", "grocery"), keywords = listOf("supermarket")),
+        FilterOption("Convenience Stores", Icons.Rounded.Storefront, tags = listOf("convenience"),
             keywords = listOf("7-eleven", "7 eleven", "ministop", "familymart", "family mart", "convenience")),
-        FilterOption("Hospitals", tags = listOf("hospital", "clinic"), keywords = listOf("hospital")),
-        FilterOption("Pharmacies", tags = listOf("pharmacy", "chemist"),
+        FilterOption("Hospitals", Icons.Rounded.LocalHospital, tags = listOf("hospital", "clinic"), keywords = listOf("hospital")),
+        FilterOption("Pharmacies", Icons.Rounded.LocalPharmacy, tags = listOf("pharmacy", "chemist"),
             keywords = listOf("pharmacy", "botika", "drugstore", "mercury drug")),
-        FilterOption("ATMs", tags = listOf("atm")),
-        FilterOption("Banks", tags = listOf("bank")),
-        FilterOption("Gas Stations", tags = listOf("fuel", "gas", "gas_station"),
+        FilterOption("ATMs", Icons.Rounded.Atm, tags = listOf("atm")),
+        FilterOption("Gas Stations", Icons.Rounded.LocalGasStation, tags = listOf("fuel", "gas", "gas_station"),
             keywords = listOf("petron", "shell", "caltex", "gas station")),
-        FilterOption("Parking Lots", tags = listOf("parking"), ownPins = listOf("parking")),
-        FilterOption("Airports", tags = listOf("airport", "aerodrome"), keywords = listOf("airport"),
+        FilterOption("Parking Areas", Icons.Rounded.LocalParking, tags = listOf("parking"), ownPins = listOf("parking")),
+        FilterOption("Airports", Icons.Rounded.Flight, tags = listOf("airport", "aerodrome"), keywords = listOf("airport"),
             ownPins = listOf("transit", "terminal")),
-        FilterOption("Bus Stations", tags = listOf("bus_station", "bus_stop", "bus"),
+        FilterOption("Bus Terminals", Icons.Rounded.DirectionsBus, tags = listOf("bus_station"), keywords = listOf("bus terminal", "bus station"),
             ownPins = listOf("transit", "terminal", "jeepney", "tricycle", "uv")),
-        FilterOption("Train Stations", tags = listOf("railway", "subway", "tram_stop", "station"),
+        FilterOption("Train Stations", Icons.Rounded.Train, tags = listOf("railway", "subway", "tram_stop", "station"),
             ownPins = listOf("transit", "terminal")),
-        FilterOption("Ferry Terminals", tags = listOf("ferry_terminal"), keywords = listOf("ferry"),
+        FilterOption("Ferry Terminals", Icons.Rounded.DirectionsBoat, tags = listOf("ferry_terminal"), keywords = listOf("ferry"),
             ownPins = listOf("transit", "terminal")),
-        FilterOption("Car Rentals", tags = listOf("car_rental"), keywords = listOf("car rental", "rent a car")),
-        FilterOption("Tourist Information Centers", tags = listOf("information", "tourist_information"),
-            keywords = listOf("tourist information", "visitor center", "visitor centre", "tourism office")),
-        FilterOption("Public Restrooms", tags = listOf("toilets", "toilet"),
+        FilterOption("Car Rentals", Icons.Rounded.CarRental, tags = listOf("car_rental"), keywords = listOf("car rental", "rent a car")),
+        FilterOption("Public Restrooms", Icons.Rounded.Wc, tags = listOf("toilets", "toilet"),
             keywords = listOf("restroom", "comfort room", "public toilet")),
+        FilterOption("Tourist Information Centers", Icons.Rounded.Info, tags = listOf("information", "tourist_information"),
+            keywords = listOf("tourist information", "visitor center", "visitor centre", "tourism office")),
     )
 }
 
@@ -117,6 +125,7 @@ object PoiFilter {
     var options: List<String> = emptyList()
         private set
     private var original: Map<String, Expression?> = emptyMap()
+    private var originalMinZoom: Map<String, Float> = emptyMap()
 
     private val HIDDEN_PINS = listOf("jeepney", "tricycle", "uv", "terminal", "transit", "parking")
 
@@ -198,6 +207,7 @@ object PoiFilter {
     /** A style (re)loaded: remember the place layers' own filters, then put the current selection back on. */
     fun onStyleLoaded(style: Style) {
         original = PoiPins.layers(style).associate { it.id to it.filter }
+        originalMinZoom = PoiPins.layers(style).associate { it.id to it.minZoom }
         apply(style)
     }
 
@@ -206,9 +216,27 @@ object PoiFilter {
     }
 
     fun apply(style: Style) {
-        for (l in PoiPins.layers(style)) l.setFilter(filterFor(l.id) ?: Expression.literal(true))
-        for (id in listOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL))
-            (style.getLayer(id) as? org.maplibre.android.style.layers.SymbolLayer)?.setFilter(mainFilter())
+        val filtered = options.isNotEmpty()
+        for (l in PoiPins.layers(style)) {
+            l.setFilter(filterFor(l.id) ?: Expression.literal(true))
+            // Filtered: every matching place keeps its pin at any zoom the tiles have it (no zoom threshold, no
+            // collision thinning; names are dropped before pins are). Unfiltered: the style's own thinning, but
+            // names yield before pins do and pins reserve less room, so zooming out thins them gradually.
+            originalMinZoom[l.id]?.let { z -> l.minZoom = if (filtered) 0f else z }
+            l.setProperties(
+                PropertyFactory.iconAllowOverlap(filtered),
+                PropertyFactory.textOptional(true),
+                PropertyFactory.iconPadding(if (filtered) 0f else 1f),
+            )
+        }
+        for (id in listOf(PinSymbols.LAYER, PinSymbols.LAYER_FULL)) {
+            val l = style.getLayer(id) as? SymbolLayer ?: continue
+            l.setFilter(mainFilter())
+            if (id == PinSymbols.LAYER) {   // the zoom 15-19 layer: no thinning, and starting earlier, while filtered
+                l.minZoom = if (filtered) PinSymbols.FILTER_MIN_ZOOM else PinSymbols.MIN_ZOOM
+                l.setProperties(PropertyFactory.iconAllowOverlap(filtered))
+            }
+        }
     }
 }
 
@@ -246,7 +274,7 @@ fun FilterBar(ui: FilterUi, onChange: () -> Unit, modifier: Modifier = Modifier)
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items(ordered, key = { it.label }) { o ->
-            FilterPill(o.label, o.label in ui.options, Modifier.animateItem()) {
+            FilterPill(o.label, o.icon, o.label in ui.options, Modifier.animateItem()) {
                 ui.toggleOption(o.label)
                 scope.launch { list.animateScrollToItem(0) } // picked pills are moved to the front: show them
                 onChange()
@@ -256,7 +284,7 @@ fun FilterBar(ui: FilterUi, onChange: () -> Unit, modifier: Modifier = Modifier)
 }
 
 @Composable
-private fun FilterPill(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun FilterPill(text: String, icon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val fg = if (selected) Color.White else Color(0xFF1F2937)
     Surface(
         modifier = modifier,
@@ -266,9 +294,11 @@ private fun FilterPill(text: String, selected: Boolean, modifier: Modifier = Mod
         shadowElevation = 0.dp,
     ) {
         Row(
-            Modifier.clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
+            Modifier.clickable(onClick = onClick).padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) // tinted by contentColor, like the text
+            Spacer(Modifier.width(6.dp))
             Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
     }
