@@ -266,6 +266,7 @@ fun MapScreen() {
     var selectedOwnerId by remember { mutableStateOf<Long?>(null) }
     var confirmDeleteOwner by remember { mutableStateOf<OwnerBuilding?>(null) }
     var gpsAcc by remember { mutableStateOf<Float?>(null) }
+    var scanning by remember { mutableStateOf(false) }                 // radar scan screen is open
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
 
     var showModels by remember { mutableStateOf(false) }
@@ -447,6 +448,12 @@ fun MapScreen() {
         }
     }
 
+    // --- shapes proposed by the radar scan (selected one drawn stronger)
+    LaunchedEffect(styleVersion, capture.proposals.toList(), capture.proposalSel) {
+        if (styleVersion == 0) return@LaunchedEffect
+        map?.getStyle { OwnerShapes.showProposals(it, capture.proposals.toList(), capture.proposalSel) }
+    }
+
     // --- GPS accuracy readout while tracing
     LaunchedEffect(capture.active, map, hasLocation) {
         while (capture.active) {
@@ -571,6 +578,33 @@ fun MapScreen() {
         OwnerStore.save(context, ownerBuildings.toList())
         capture.end()
         cameraTo(null, maxOf(map?.cameraPosition?.zoom ?: 18.0, 18.0), TILT_3D)
+    }
+
+    fun selectProposal(i: Int) {
+        val p = capture.proposals.getOrNull(i) ?: return
+        capture.proposalSel = i
+        cameraTo(OwnerGeo.centroid(p.corners), maxOf(map?.cameraPosition?.zoom ?: 19.0, 19.0), 0.0)
+    }
+
+    /** The scanned shape is the owner's own building: load it into the outline tool, where it can still be redrawn. */
+    fun proposalIsMine(i: Int) {
+        val p = capture.proposals.getOrNull(i) ?: return
+        capture.corners.clear(); capture.corners.addAll(p.corners)
+        capture.storeys = p.storeys; capture.entrance = null
+        capture.proposals.removeAt(i); capture.proposalSel = 0
+    }
+
+    /** A neighbouring building the owner confirms: saved as an unnamed, unverified building on this phone. */
+    fun proposalAsNearby(i: Int) {
+        val p = capture.proposals.getOrNull(i) ?: return
+        ownerBuildings.add(OwnerBuilding(nextOwnerId++, "Nearby building", "Other", p.storeys, Roof.FLAT, p.corners, null,
+            System.currentTimeMillis(), source = "owner-scan"))
+        OwnerStore.save(context, ownerBuildings.toList())
+        capture.proposals.removeAt(i); capture.proposalSel = 0
+    }
+
+    fun proposalDiscard(i: Int) {
+        if (i in capture.proposals.indices) { capture.proposals.removeAt(i); capture.proposalSel = 0 }
     }
 
     fun captureCancel() { capture.end(); cameraTo(null, map?.cameraPosition?.zoom ?: 18.0, TILT_3D) }
@@ -836,9 +870,19 @@ fun MapScreen() {
         }
         if (capture.active) {
             CaptureBanner(capture, Modifier.align(Alignment.TopCenter).statusBarsPadding())
-            CapturePanel(
+            if (capture.proposals.isNotEmpty()) ProposalReview(
+                capture,
+                onSelect = { selectProposal(it) },
+                onMine = { proposalIsMine(it) },
+                onNearby = { proposalAsNearby(it) },
+                onDiscard = { proposalDiscard(it) },
+                onDone = { capture.proposals.clear(); capture.proposalSel = 0 },
+                onRescan = { capture.proposals.clear(); scanning = true },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+            ) else CapturePanel(
                 capture, gpsAcc,
                 onGpsCorner = { captureGpsCorner() },
+                onScan = { capture.message = null; scanning = true },
                 onNext = { captureNext() },
                 onBack = {
                     capture.step = CaptureState.Step.TRACE; capture.pickingEntrance = false; capture.message = null
@@ -914,6 +958,17 @@ fun MapScreen() {
                 }
             }
         }
+
+        // ---- radar scan: camera + compass, drawn over everything while it is open
+        if (scanning) ScanScreen(
+            locationProvider = { runCatching { map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation }.getOrNull() },
+            onDone = { origin, found ->
+                scanning = false
+                capture.proposals.clear(); capture.proposals.addAll(found); capture.proposalSel = 0
+                cameraTo(origin, 19.0, 0.0)
+            },
+            onCancel = { scanning = false },
+        )
 
         // ---- glTF model map (WebView: MapLibre GL JS + three.js), drawn over everything
         if (showModels) {

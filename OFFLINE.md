@@ -55,3 +55,13 @@ Save puts a business pin at the entrance (else the centre) and keeps the buildin
 Tap a saved building to Edit or Delete. Imported buildings fully inside the traced outline (grown by 2.5 m) are hidden with the
 style `within` filter in `Buildings.hideWithin`; if a renderer rejects that filter the imported shape just stays visible.
 Not built yet: dragging corners, GPS averaging, AR walk-around, photo/video reconstruction, sync, verification.
+
+## Radar scan (ScanScreen.kt, ScanGeometry.kt)
+Step 1 of "Add my business" has "Scan surroundings (radar)": full-screen camera (CameraX) + radar. Stand still, aim the crosshair at the
+BOTTOM of a wall and press "Mark wall base" for each visible corner of a building, in order; aim at the roof edge and press "Mark roofline"
+for the height; "Finish building" closes it. Turn 360 degrees (the radar ring fills as you look around) or do one building at a time.
+Maths: distance = phone height / tan(depression angle) (crosshair at least 2 degrees below the horizon, so under 45 m), direction = compass + magnetic
+declination, wall height = phone height + distance x tan(elevation). Hidden sides are guessed by a back edge pushed away from you.
+Everything comes back as proposals (confidence High/Medium/Low from distance, GPS accuracy, compass, measured height). The owner picks
+per shape: "This is mine" (loads it into the outline tool), "Add nearby" (saved as unverified "Nearby building"), or "Discard".
+Not wired: ARCore depth (`DepthSource` hook exists, unused) and the AI wall detector (marking is manual for now). Needs CAMERA permission.

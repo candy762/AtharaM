@@ -31,9 +31,11 @@ class CaptureState {
     var roof by mutableStateOf(Roof.FLAT)
     var editingId by mutableStateOf<Long?>(null)
     var message by mutableStateOf<String?>(null)
+    val proposals = mutableStateListOf<Proposal>()   // shapes found by the radar scan, waiting for the owner's decision
+    var proposalSel by mutableIntStateOf(0)
 
     fun begin(edit: OwnerBuilding?) {
-        corners.clear(); entrance = null; pickingEntrance = false; message = null
+        corners.clear(); entrance = null; pickingEntrance = false; message = null; proposals.clear(); proposalSel = 0
         step = Step.TRACE
         editingId = edit?.id
         name = edit?.name ?: ""
@@ -44,11 +46,12 @@ class CaptureState {
         active = true
     }
 
-    fun end() { active = false; pickingEntrance = false; message = null; corners.clear(); entrance = null; editingId = null }
+    fun end() { active = false; proposals.clear(); proposalSel = 0; pickingEntrance = false; message = null; corners.clear(); entrance = null; editingId = null }
 
     /** A tap on the map while tracing (adds a corner) or while choosing the entrance (snaps to the outline). */
     fun onMapTap(p: LatLng) {
         message = null
+        if (proposals.isNotEmpty()) return // reviewing scanned shapes: map taps do nothing
         when {
             step == Step.TRACE -> addCorner(p)
             pickingEntrance -> {
@@ -73,6 +76,7 @@ fun CaptureBanner(s: CaptureState, modifier: Modifier = Modifier) {
     Card(modifier.padding(12.dp).fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
         Text(
             when {
+                s.proposals.isNotEmpty() -> "Review scanned buildings"
                 s.step == CaptureState.Step.TRACE -> "1 of 2 · Trace the outline"
                 s.pickingEntrance -> "2 of 2 · Tap the map where the entrance is"
                 else -> "2 of 2 · Building details"
@@ -88,6 +92,7 @@ fun CapturePanel(
     s: CaptureState,
     gpsAccuracyM: Float?,
     onGpsCorner: () -> Unit,
+    onScan: () -> Unit,
     onNext: () -> Unit,
     onBack: () -> Unit,
     onSave: () -> Unit,
@@ -111,6 +116,7 @@ fun CapturePanel(
                     OutlinedButton({ if (s.corners.isNotEmpty()) s.corners.removeAt(s.corners.lastIndex); s.message = null }, enabled = s.corners.isNotEmpty()) { Text("Undo") }
                     OutlinedButton({ s.corners.clear(); s.message = null }, enabled = s.corners.isNotEmpty()) { Text("Clear") }
                 }
+                OutlinedButton(onScan, Modifier.fillMaxWidth()) { Text("Scan surroundings (radar)") }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onCancel) { Text("Cancel") }
                     Button(onNext, enabled = s.corners.size >= 3) { Text("Next") }
@@ -172,6 +178,48 @@ fun OwnerBuildingCard(b: OwnerBuilding, onEdit: () -> Unit, onDelete: () -> Unit
                 TextButton(onEdit) { Text("Edit") }
                 TextButton(onDelete) { Text("Delete") }
                 TextButton(onClose) { Text("Close") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+/** The owner decides on each building the radar scan proposed. Nothing reaches the map until they confirm it. */
+@Composable
+fun ProposalReview(
+    s: CaptureState,
+    onSelect: (Int) -> Unit,
+    onMine: (Int) -> Unit,
+    onNearby: (Int) -> Unit,
+    onDiscard: (Int) -> Unit,
+    onDone: () -> Unit,
+    onRescan: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(modifier.padding(12.dp).fillMaxWidth()) {
+        Column(Modifier.padding(16.dp).heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("The scan found ${s.proposals.size} building${if (s.proposals.size == 1) "" else "s"}. Hidden sides are guessed, so check each shape against the map.",
+                style = MaterialTheme.typography.bodyMedium)
+            s.proposals.forEachIndexed { i, p ->
+                val sel = i == s.proposalSel
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = if (sel) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant),
+                    onClick = { onSelect(i) },
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("Building ${p.id} · ${p.storeys} storey${if (p.storeys == 1) "" else "s"}${if (p.heightMeasured) "" else " (assumed)"} · confidence ${p.confidenceLabel}",
+                            style = MaterialTheme.typography.titleSmall)
+                        if (sel) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton({ onMine(i) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("This is mine") }
+                            TextButton({ onNearby(i) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Add nearby") }
+                            TextButton({ onDiscard(i) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Discard") }
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onRescan) { Text("Scan again") }
+                Button(onDone) { Text("Done") }
             }
         }
     }

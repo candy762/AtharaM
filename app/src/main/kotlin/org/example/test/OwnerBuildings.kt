@@ -227,7 +227,8 @@ object OwnerShapes {
     const val SAVED_ROOF = "owner-shapes-roof"
     private const val DRAFT_3D_SRC = "draft-shapes-src"
     private const val DRAFT_SRC = "draft-outline-src"
-    private val ALL_IDS = listOf("draft-fill", "draft-line", "draft-pts", SAVED_WALLS, SAVED_ROOF, "draft-shapes-walls", "draft-shapes-roof")
+    private const val PROPOSAL_SRC = "proposal-src"
+    private val ALL_IDS = listOf("proposal-fill", "proposal-line", "draft-fill", "draft-line", "draft-pts", SAVED_WALLS, SAVED_ROOF, "draft-shapes-walls", "draft-shapes-roof")
 
     private fun empty() = FeatureCollection.fromFeatures(emptyList<Feature>())
 
@@ -251,10 +252,20 @@ object OwnerShapes {
     /** Call once per style load, after the other layers (so owner shapes draw above the imported ones). */
     fun addLayers(style: Style) {
         ALL_IDS.forEach { style.removeLayer(it) }
-        listOf(SAVED_SRC, DRAFT_3D_SRC, DRAFT_SRC).forEach { style.removeSource(it) }
+        listOf(SAVED_SRC, DRAFT_3D_SRC, DRAFT_SRC, PROPOSAL_SRC).forEach { style.removeSource(it) }
 
         addExtrusionPair(style, SAVED_SRC, SAVED_WALLS, SAVED_ROOF)
         addExtrusionPair(style, DRAFT_3D_SRC, "draft-shapes-walls", "draft-shapes-roof")
+
+        // scanned proposals: faded orange, the selected one stronger
+        style.addSource(GeoJsonSource(PROPOSAL_SRC, empty()))
+        style.addLayer(FillLayer("proposal-fill", PROPOSAL_SRC).withProperties(
+            fillColor(Color.parseColor("#F59E0B")),
+            fillOpacity(Expression.switchCase(Expression.eq(Expression.get("sel"), 1), Expression.literal(0.45f), Expression.literal(0.18f)))))
+        style.addLayer(LineLayer("proposal-line", PROPOSAL_SRC).withProperties(
+            lineColor(Color.parseColor("#D97706")), lineJoin(Property.LINE_JOIN_ROUND),
+            lineWidth(Expression.switchCase(Expression.eq(Expression.get("sel"), 1), Expression.literal(4f), Expression.literal(2f))),
+            lineDasharray(arrayOf(2f, 1.5f))))
 
         style.addSource(GeoJsonSource(DRAFT_SRC, empty()))
         style.addLayer(FillLayer("draft-fill", DRAFT_SRC).withProperties(
@@ -315,6 +326,14 @@ object OwnerShapes {
         val solid = if (preview3d && corners.size >= 3 && OwnerGeo.validate(corners) == null)
             slabsOf(OwnerBuilding(-1, "", "", storeys, roof, corners, entrance, 0L)) else emptyList()
         style.getSourceAs<GeoJsonSource>(DRAFT_3D_SRC)?.setGeoJson(FeatureCollection.fromFeatures(solid))
+    }
+
+    fun showProposals(style: Style, list: List<Proposal>, selected: Int) {
+        val feats = list.mapIndexed { i, p ->
+            val ring = (p.corners + p.corners.first()).map { Point.fromLngLat(it.longitude, it.latitude) }
+            Feature.fromGeometry(Polygon.fromLngLats(listOf(ring))).also { it.addNumberProperty("sel", if (i == selected) 1 else 0) }
+        }
+        style.getSourceAs<GeoJsonSource>(PROPOSAL_SRC)?.setGeoJson(FeatureCollection.fromFeatures(feats))
     }
 
     fun clearDraft(style: Style) = showDraft(style, emptyList(), null, 1, Roof.FLAT, false)
