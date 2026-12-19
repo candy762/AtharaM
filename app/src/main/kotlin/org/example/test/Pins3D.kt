@@ -202,7 +202,7 @@ object Detail {
 
     /** Pins the user dropped (long-press). Drawn with the same 3D style, red frame; ids are "drop:<id>". */
     fun setUserPins(pins: List<Pin>) {
-        userPins = pins.map { PinSpec("drop:${it.id}", it.lat, it.lon, "drop", it.title, 1f, 0f) }
+        userPins = pins.map { PinSpec("drop:${it.id}", it.lat, it.lon, it.category.ifEmpty { "drop" }, it.title, 1f, 0f) }
     }
 
     /** Jeepney / tricycle / UV / terminal pins (see Transit). Pid is "transit:<osm id>"; prio 5 = never thinned out for POIs. */

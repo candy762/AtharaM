@@ -665,11 +665,16 @@ async function addSuggestedBuildings(before) {
     map.addSource('suggested-buildings', { type: 'vector', url: 'pmtiles://' + SUGGESTED_URL,
       attribution: 'Suggested buildings © Overture Maps Foundation (ODbL), Microsoft, Google' });
   for (const id of ['suggested-fill', 'suggested-line']) if (map.getLayer(id)) map.removeLayer(id);
+  // colour by the dataset that detected the building (property "src")
+  const byDataset = ['match', ['get', 'src'],
+    'Google Open Buildings', '#0c8599', 'Microsoft ML Buildings', '#9c36b5', 'Esri Community Maps', '#c2255c', '#6741d9'];
   map.addLayer({ id: 'suggested-fill', type: 'fill', source: 'suggested-buildings', 'source-layer': 'missing_buildings',
-    minzoom: 15, paint: { 'fill-color': '#9c36b5', 'fill-opacity': 0.22 } }, before);
+    minzoom: 15, paint: { 'fill-color': byDataset,
+               // fainter when fewer datasets agree / the detector was unsure (property "score", 0..1)
+               'fill-opacity': ['interpolate', ['linear'], ['coalesce', ['get', 'score'], 0.5], 0.3, 0.10, 1, 0.35] } }, before);
   map.addLayer({ id: 'suggested-line', type: 'line', source: 'suggested-buildings', 'source-layer': 'missing_buildings',
     minzoom: 15, layout: { 'line-join': 'round' },
-    paint: { 'line-color': '#862e9c', 'line-dasharray': [2, 1.5],
+    paint: { 'line-color': byDataset, 'line-dasharray': [2, 1.5],
              'line-width': ['interpolate', ['linear'], ['zoom'], 15, 0.6, 20, 2.5] } }, before);
 }
 

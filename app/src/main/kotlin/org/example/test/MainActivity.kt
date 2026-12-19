@@ -88,7 +88,12 @@ class MainActivity : ComponentActivity() {
 
 // ---------------------------------------------------------------- data
 
-data class Pin(val id: Long, val title: String, val lat: Double, val lon: Double)
+/** A dropped pin; when [category] is set it is a local business listing (see BusinessEditor.kt). [building] = suggested-building id it sits on. */
+data class Pin(
+    val id: Long, val title: String, val lat: Double, val lon: Double,
+    val category: String = "", val opens: String = "", val closes: String = "",
+    val phone: String = "", val notes: String = "", val building: String = "",
+)
 data class SearchHit(val name: String, val lat: Double, val lon: Double, val distanceM: Double? = null)
 
 private const val LIBERTY_STYLE = "https://tiles.openfreemap.org/styles/liberty"
@@ -285,7 +290,11 @@ private const val KEY_PINS = "saved_pins"
 
 private fun savePins(ctx: Context, pins: List<Pin>) {
     val arr = JSONArray()
-    pins.forEach { arr.put(JSONObject().put("id", it.id).put("title", it.title).put("lat", it.lat).put("lon", it.lon)) }
+    pins.forEach {
+        arr.put(JSONObject().put("id", it.id).put("title", it.title).put("lat", it.lat).put("lon", it.lon)
+            .put("category", it.category).put("opens", it.opens).put("closes", it.closes)
+            .put("phone", it.phone).put("notes", it.notes).put("building", it.building))
+    }
     ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).edit().putString(KEY_PINS, arr.toString()).apply()
 }
 
@@ -293,7 +302,9 @@ private fun loadPins(ctx: Context): List<Pin> = runCatching {
     val arr = JSONArray(ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).getString(KEY_PINS, "[]"))
     (0 until arr.length()).map {
         val o = arr.getJSONObject(it)
-        Pin(o.getLong("id"), o.getString("title"), o.getDouble("lat"), o.getDouble("lon"))
+        Pin(o.getLong("id"), o.getString("title"), o.getDouble("lat"), o.getDouble("lon"),
+            o.optString("category"), o.optString("opens"), o.optString("closes"),
+            o.optString("phone"), o.optString("notes"), o.optString("building"))
     }
 }.getOrDefault(emptyList())
 
@@ -357,6 +368,7 @@ fun MapScreen() {
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }
+    var editing by remember { mutableStateOf<Pin?>(null) } // business editor dialog
     val filterUi = remember { FilterUi(PoiFilter.options) }                                // always-visible category pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
@@ -394,8 +406,8 @@ fun MapScreen() {
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    fun addPin(title: String, lat: Double, lon: Double): Pin {
-        val p = Pin(nextId++, title, lat, lon)
+    fun addPin(title: String, lat: Double, lon: Double, building: String = ""): Pin {
+        val p = Pin(nextId++, title, lat, lon, building = building)
         pins.add(p); selected = p
         return p
     }
@@ -436,7 +448,7 @@ fun MapScreen() {
                 hit != null
             }
             m.addOnMapLongClickListener { latLng ->
-                addPin("Dropped pin", latLng.latitude, latLng.longitude); true
+                addPin("Dropped pin", latLng.latitude, latLng.longitude, Suggested.buildingAt(m, latLng)); true
             }
         }
     }
@@ -444,6 +456,7 @@ fun MapScreen() {
     // --- load the single 3D style (Liberty)
     LaunchedEffect(map) {
         val m = map ?: return@LaunchedEffect
+        val suggested = withContext(Dispatchers.IO) { Suggested.prepare(context) } // null when the APK has no data
         m.setStyle(Style.Builder().fromUri(LIBERTY_STYLE)) { style ->
             ensureBuildings3D(style)
             keepExtrusionsVisible(style)
@@ -454,6 +467,7 @@ fun MapScreen() {
             Infra.addLayer(style) // real bridges / tunnels / stairs + curved props
             addPinsLayer(style)
             Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
+            Suggested.addLayers(style, suggested) // buildings OSM lacks (Overture, built in CI), coloured by dataset
             ensureBuildingGround(style) // gray underlay beneath the extrusions (hides roof glitches)
             Transit.addLayers(style) // shaded terminal lots + route lines / tricycle zones
             styleVersion++
@@ -861,14 +875,30 @@ fun MapScreen() {
             Card(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(pin.title, style = MaterialTheme.typography.titleMedium)
+                    if (pin.category.isNotEmpty()) {
+                        Text(businessCategoryLabel(pin.category) + (openStatus(pin).let { if (it.isEmpty()) "" else " · $it" }),
+                            style = MaterialTheme.typography.bodyMedium)
+                        if (pin.phone.isNotEmpty()) Text(pin.phone, style = MaterialTheme.typography.bodySmall)
+                        if (pin.notes.isNotEmpty()) Text(pin.notes, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("%.5f, %.5f".format(pin.lat, pin.lon), style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton({ editing = pin }) { Text(if (pin.category.isEmpty()) "Add business" else "Edit") }
                         TextButton({ flyTo(pin.lat, pin.lon) }) { Text("Zoom") }
                         TextButton({ pins.remove(pin); selected = null }) { Text("Remove") }
                         TextButton({ selected = null }) { Text("Close") }
                     }
                 }
             }
+        }
+
+        // ---- business editor (local only)
+        editing?.let { p ->
+            BusinessDialog(p, onDismiss = { editing = null }, onSave = { saved ->
+                val i = pins.indexOfFirst { it.id == saved.id }
+                if (i >= 0) pins[i] = saved
+                selected = saved; editing = null
+            })
         }
 
         // ---- glTF model map (WebView: MapLibre GL JS + three.js), drawn over everything

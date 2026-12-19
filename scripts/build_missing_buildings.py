@@ -13,6 +13,7 @@ Requires: `pip install duckdb`, and `tippecanoe` (>= 2.17, PMTiles output) on PA
 Data licence: Overture buildings are ODbL; the app shows the attribution on the map.
 """
 import argparse
+import collections
 import json
 import os
 import re
@@ -84,7 +85,8 @@ def build_sql(release, geom_expr):
                sources[1].dataset                AS src,
                sources[1].confidence             AS conf,
                height, num_floors,
-               {geom_expr}                       AS gj
+               {geom_expr}                       AS gj,
+               len(sources)                      AS nsrc
         FROM read_parquet('{path}', hive_partitioning = 1)
         WHERE bbox.xmin <= ? AND bbox.xmax >= ? AND bbox.ymin <= ? AND bbox.ymax >= ?
           AND NOT list_contains(list_transform(sources, x -> x.dataset), 'OpenStreetMap')
@@ -93,12 +95,19 @@ def build_sql(release, geom_expr):
     """
 
 
+def confidence_score(conf, nsrc):
+    """0..1 trust in a suggested building: the detector's own confidence (0.5 if unknown),
+    plus 0.15 for every additional dataset that lists the same building."""
+    base = 0.5 if conf is None else float(conf)
+    return round(min(1.0, base + 0.15 * max(0, (nsrc or 1) - 1)), 2)
+
+
 def feature_lines(rows):
     """Overture rows -> newline-delimited GeoJSON features (kept tiny: this ships in the APK)."""
-    for id_, src, conf, height, floors, gj in rows:
+    for id_, src, conf, height, floors, gj, nsrc in rows:
         if not gj:
             continue
-        props = {"id": id_, "src": src}
+        props = {"id": id_, "src": src, "n": int(nsrc or 1), "score": confidence_score(conf, nsrc)}
         if conf is not None:
             props["conf"] = round(float(conf), 2)
         if height is not None:
@@ -108,7 +117,7 @@ def feature_lines(rows):
         yield f'{{"type":"Feature","properties":{json.dumps(props, separators=(",", ":"))},"geometry":{gj}}}\n'
 
 
-def export_geojsonl(release, bbox, min_conf, min_area, dest):
+def export_geojsonl(release, bbox, min_conf, min_area, dest, datasets=()):
     import duckdb
 
     west, south, east, north = bbox
@@ -125,15 +134,24 @@ def export_geojsonl(release, bbox, min_conf, min_area, dest):
     if res is None:
         sys.exit("Overture query failed")
     n = 0
+    seen = collections.Counter()  # buildings per source dataset, before the --datasets filter
+    wanted = [d.lower() for d in datasets]
     with open(dest, "w", encoding="utf-8") as f:
         while True:
             rows = res.fetchmany(50_000)
             if not rows:
                 break
+            for r in rows:
+                seen[r[1]] += 1
+            if wanted:
+                rows = [r for r in rows if r[1] and any(w in r[1].lower() for w in wanted)]
             for line in feature_lines(rows):
                 f.write(line)
                 n += 1
             log(f"  ...{n} buildings")
+    log("Buildings missing from OSM, by source dataset:")
+    for name, c in seen.most_common():
+        log(f"  {c:>9}  {name}" + ("" if not wanted or any(w in (name or '').lower() for w in wanted) else "  (excluded)"))
     return n
 
 
@@ -155,6 +173,9 @@ def main():
     ap.add_argument("--out", default="app/src/main/assets/map/data/missing-buildings.pmtiles")
     ap.add_argument("--min-confidence", type=float, default=0.7, help="drop ML detections below this (default 0.7)")
     ap.add_argument("--min-area-deg2", type=float, default=1e-9, help="drop tiny shapes (~12 m2 at the default)")
+    ap.add_argument("--datasets", default=os.environ.get("FOOTPRINT_DATASETS", ""),
+                    help="comma-separated source names to keep, matched case-insensitively as substrings, "
+                         "e.g. 'google,microsoft' (default: all non-OSM sources)")
     ap.add_argument("--minzoom", type=int, default=14)
     ap.add_argument("--maxzoom", type=int, default=16)
     ap.add_argument("--skip-tiles", action="store_true", help="only write <out>.geojsonl (debugging)")
@@ -175,7 +196,8 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         geojsonl = os.path.join(tmp, "buildings.geojsonl")
-        n = export_geojsonl(release, bbox, a.min_confidence, a.min_area_deg2, geojsonl)
+        datasets = [d.strip() for d in a.datasets.split(",") if d.strip()]
+        n = export_geojsonl(release, bbox, a.min_confidence, a.min_area_deg2, geojsonl, datasets)
         if n == 0:
             sys.exit("No buildings matched; refusing to write an empty archive")
         log(f"{n} buildings lack an OpenStreetMap source in this area")
@@ -188,7 +210,7 @@ def main():
         shutil.move(tmp_out, a.out)
     log(f"wrote {a.out} ({os.path.getsize(a.out) / 1e6:.1f} MB), release {release}")
     with open(os.path.join(os.path.dirname(os.path.abspath(a.out)), "missing-buildings.meta.json"), "w") as f:
-        json.dump({"release": release, "bbox": bbox, "count": n}, f)
+        json.dump({"release": release, "bbox": bbox, "datasets": datasets, "count": n}, f)
 
 
 if __name__ == "__main__":
