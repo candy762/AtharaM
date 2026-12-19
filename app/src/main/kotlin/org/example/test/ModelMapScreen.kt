@@ -3,6 +3,8 @@ package org.example.test
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.res.AssetFileDescriptor
+import android.os.ParcelFileDescriptor
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -31,6 +33,7 @@ import androidx.webkit.WebViewAssetLoader
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 
@@ -68,6 +71,55 @@ private fun serveOffline(ctx: Context, request: WebResourceRequest): WebResource
     }
     val h = mapOf("Accept-Ranges" to "bytes", "Content-Range" to "bytes $start-$end/$len", "Content-Length" to "${end - start + 1}")
     return WebResourceResponse(mime, null, 206, "Partial Content", h, rangeStream(file, start, end - start + 1))
+}
+
+/**
+ * Serves big uncompressed assets under /assets/map/data/ (the suggested-buildings .pmtiles) with HTTP Range.
+ * AssetsPathHandler ignores Range, which PMTiles needs. Missing file -> 404, so the page just skips the layer.
+ */
+private fun serveDataAsset(ctx: Context, request: WebResourceRequest): WebResourceResponse? {
+    val rel = request.url.path?.removePrefix("/assets/") ?: return null
+    if (rel.contains("..")) return null
+    val afd = try { ctx.assets.openFd(rel) } catch (e: IOException) {
+        return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+    }
+    val len = afd.length
+    val range = request.requestHeaders["Range"]?.removePrefix("bytes=")?.split("-")
+    if (range == null || range.size != 2) {
+        val h = mapOf("Accept-Ranges" to "bytes", "Content-Length" to "$len")
+        return WebResourceResponse("application/octet-stream", null, 200, "OK", h, assetRangeStream(afd, 0, len))
+    }
+    val start = range[0].toLongOrNull() ?: 0L
+    val end = (range[1].toLongOrNull() ?: (len - 1)).coerceAtMost(len - 1)
+    if (start > end) {
+        afd.close()
+        return WebResourceResponse("application/octet-stream", null, 416, "Range Not Satisfiable", mapOf("Content-Range" to "bytes */$len"), ByteArrayInputStream(ByteArray(0)))
+    }
+    val h = mapOf("Accept-Ranges" to "bytes", "Content-Range" to "bytes $start-$end/$len", "Content-Length" to "${end - start + 1}")
+    return WebResourceResponse("application/octet-stream", null, 206, "Partial Content", h, assetRangeStream(afd, start, end - start + 1))
+}
+
+private fun assetRangeStream(afd: AssetFileDescriptor, start: Long, length: Long): InputStream {
+    // dup so the stream owns its own descriptor and can seek without touching the asset's shared offset
+    val input = ParcelFileDescriptor.AutoCloseInputStream(afd.parcelFileDescriptor.dup())
+    val base = afd.startOffset
+    afd.close()
+    input.channel.position(base + start)
+    return object : InputStream() {
+        var left = length
+        override fun read(): Int {
+            if (left <= 0) return -1
+            val b = input.read(); if (b >= 0) left--
+            return b
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (left <= 0) return -1
+            val n = input.read(b, off, minOf(len.toLong(), left).toInt())
+            if (n > 0) left -= n
+            return n
+        }
+        override fun close() = input.close()
+    }
 }
 
 private fun rangeStream(file: File, start: Long, length: Long): InputStream {
@@ -129,6 +181,7 @@ fun ModelMapScreen(hasLocation: Boolean, onClose: () -> Unit) {
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     if (request.url.path?.startsWith("/offline/") == true) serveOffline(context, request)
+                    else if (request.url.path?.startsWith("/assets/map/data/") == true) serveDataAsset(context, request)
                     else assetLoader.shouldInterceptRequest(request.url)
             }
             webChromeClient = object : WebChromeClient() {

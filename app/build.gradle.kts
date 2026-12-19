@@ -35,6 +35,12 @@ android {
         compose = true
     }
 
+    // Suggested-buildings tiles (assets/map/data/*.pmtiles) are read with HTTP Range requests,
+    // which needs the asset stored uncompressed in the APK.
+    androidResources {
+        noCompress += "pmtiles"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
@@ -60,10 +66,6 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.maplibre.android)
     implementation(libs.androidx.webkit)
-    implementation(libs.androidx.camera.core)      // radar scan: camera preview
-    implementation(libs.androidx.camera.camera2)
-    implementation(libs.androidx.camera.lifecycle)
-    implementation(libs.androidx.camera.view)
     debugImplementation(libs.androidx.ui.tooling)
 }
 

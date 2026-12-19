@@ -38,30 +38,3 @@ While selected, the pin keeps a gentle idle sway (`SWAY_*` in PinAnim.kt), about
 Slate-blue highways/arterials, white local streets with light-gray borders, light-cyan water, mint parks,
 cool off-white background and land blocks. Applied on top of Liberty by matching layer ids / source-layers;
 edit the colour constants at the top of either file.
-
-## Building display (Buildings.kt, and tweakStyle() in assets/map/index.html)
-One definition for all buildings: real height from `render_height` (base from `render_min_height`, `hide_3d` stays flat),
-solid opaque cool gray that darkens with height (#DDE2E8 low -> #B4BEC9 towers; edit `TONES`), shaded walls via vertical
-gradient, soft contact shadow on the ground, flat light-gray footprints below zoom 14, and a gray underlay that hides roof
-glitches. Extrusions stay on at every zoom. Indoor mode still hides every layer whose id contains "building".
-
-## Add my business (OwnerBuildings.kt, OwnerCapture.kt)
-Button "Add my business" (bottom-left of the map). Step 1: trace the outline by tapping corners on the map (view goes flat and
-close) or by standing at a corner and tapping "I'm at a corner" (refused when GPS accuracy is worse than 25 m). Needs 3+
-corners, 6 m2 to 30,000 m2, no self-crossing. Step 2: name, category, storeys (3 m each), roof (flat / gabled / hip, drawn as
-stacked shrinking slabs), entrance (snaps to the outline), with a live 3D preview in the normal building style.
-Save puts a business pin at the entrance (else the centre) and keeps the building in SharedPreferences `owner_buildings`
-(this phone only; every record has `verified=false` and `source` so a future sync + business-badge check can use the same format).
-Tap a saved building to Edit or Delete. Imported buildings fully inside the traced outline (grown by 2.5 m) are hidden with the
-style `within` filter in `Buildings.hideWithin`; if a renderer rejects that filter the imported shape just stays visible.
-Not built yet: dragging corners, GPS averaging, AR walk-around, photo/video reconstruction, sync, verification.
-
-## Radar scan (ScanScreen.kt, ScanGeometry.kt)
-Step 1 of "Add my business" has "Scan surroundings (radar)": full-screen camera (CameraX) + radar. Stand still, aim the crosshair at the
-BOTTOM of a wall and press "Mark wall base" for each visible corner of a building, in order; aim at the roof edge and press "Mark roofline"
-for the height; "Finish building" closes it. Turn 360 degrees (the radar ring fills as you look around) or do one building at a time.
-Maths: distance = phone height / tan(depression angle) (crosshair at least 2 degrees below the horizon, so under 45 m), direction = compass + magnetic
-declination, wall height = phone height + distance x tan(elevation). Hidden sides are guessed by a back edge pushed away from you.
-Everything comes back as proposals (confidence High/Medium/Low from distance, GPS accuracy, compass, measured height). The owner picks
-per shape: "This is mine" (loads it into the outline tool), "Add nearby" (saved as unverified "Nearby building"), or "Discard".
-Not wired: ARCore depth (`DepthSource` hook exists, unused) and the AI wall detector (marking is manual for now). Needs CAMERA permission.

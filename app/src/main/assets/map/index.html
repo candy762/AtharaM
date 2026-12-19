@@ -63,11 +63,17 @@ const STYLE_ONLINE = 'https://tiles.openfreemap.org/styles/liberty';
 // Offline basemap contract (files live in the app's filesDir/offline/, served at /offline/...):
 //   /offline/style.json   MapLibre style whose vector source is "pmtiles://https://appassets.androidplatform.net/offline/<area>.pmtiles"
 //   (glyphs / sprite in the style may point at /offline/fonts/{fontstack}/{range}.pbf and /offline/sprite)
+let pmtilesReady = false;
+function ensurePmtiles() {
+  if (pmtilesReady || !window.pmtiles) return pmtilesReady;
+  maplibregl.addProtocol('pmtiles', new pmtiles.Protocol().tile);
+  return pmtilesReady = true;
+}
 async function pickStyle() {
   try {
     const r = await fetch('/offline/style.json', { cache: 'no-store' });
     if (r.ok) {
-      if (window.pmtiles) maplibregl.addProtocol('pmtiles', new pmtiles.Protocol().tile);
+      ensurePmtiles();
       return { style: await r.json(), offline: true };
     }
   } catch (e) {}
@@ -641,24 +647,45 @@ function applyPalette() {
   }
 }
 
+// ------------------------------------------------------------------ suggested buildings (built in CI)
+// assets/map/data/missing-buildings.pmtiles is produced by scripts/build_missing_buildings.py: Overture
+// footprints (Microsoft / Google / Esri detections) that OpenStreetMap does not have yet. Optional: if the
+// file was not built, the layer is simply skipped.
+const SUGGESTED_URL = 'https://appassets.androidplatform.net/assets/map/data/missing-buildings.pmtiles';
+let suggestedAvailable = null; // null = not checked yet
+async function addSuggestedBuildings(before) {
+  if (suggestedAvailable === null) {
+    try {
+      suggestedAvailable = ensurePmtiles() &&
+        (await fetch(SUGGESTED_URL, { headers: { Range: 'bytes=0-0' } })).status === 206;
+    } catch (e) { suggestedAvailable = false; }
+  }
+  if (!suggestedAvailable) return;
+  if (!map.getSource('suggested-buildings'))
+    map.addSource('suggested-buildings', { type: 'vector', url: 'pmtiles://' + SUGGESTED_URL,
+      attribution: 'Suggested buildings © Overture Maps Foundation (ODbL), Microsoft, Google' });
+  for (const id of ['suggested-fill', 'suggested-line']) if (map.getLayer(id)) map.removeLayer(id);
+  map.addLayer({ id: 'suggested-fill', type: 'fill', source: 'suggested-buildings', 'source-layer': 'missing_buildings',
+    minzoom: 15, paint: { 'fill-color': '#9c36b5', 'fill-opacity': 0.22 } }, before);
+  map.addLayer({ id: 'suggested-line', type: 'line', source: 'suggested-buildings', 'source-layer': 'missing_buildings',
+    minzoom: 15, layout: { 'line-join': 'round' },
+    paint: { 'line-color': '#862e9c', 'line-dasharray': [2, 1.5],
+             'line-width': ['interpolate', ['linear'], ['zoom'], 15, 0.6, 20, 2.5] } }, before);
+}
+
 function tweakStyle() {
   applyPalette();
   for (const l of map.getStyle().layers) {
     if (l.type === 'fill-extrusion' && l.id.includes('building')) {
       const sl = map.getLayer(l.id);
       map.setLayerZoomRange(l.id, sl?.minzoom ?? 0, 24); // buildings never switch off at street zoom
-      // same building look as the native screen (Buildings.kt): height-graded cool gray, solid, shaded walls
-      const H = ['to-number', ['coalesce', ['get', 'render_height'], 0], 0];
-      map.setPaintProperty(l.id, 'fill-extrusion-color', ['interpolate', ['linear'], H,
-        0, '#DDE2E8', 20, '#D3D8DE', 60, '#C6CED7', 150, '#B4BEC9']);
-      map.setPaintProperty(l.id, 'fill-extrusion-opacity', 1);
-      map.setPaintProperty(l.id, 'fill-extrusion-vertical-gradient', true);
     }
   }
   addBuildingAO();
   // models go under the labels so text stays readable, but above everything else
   const firstSymbol = map.getStyle().layers.find(l => l.type === 'symbol')?.id;
   addDetailLayers(firstSymbol);               // footprints, paths, entrances, parking
+  addSuggestedBuildings(firstSymbol);         // OSM-missing buildings from the CI-built archive (async, optional)
   map.addLayer(modelLayer, firstSymbol);      // models stay above the detail layers
 }
 
