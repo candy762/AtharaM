@@ -97,6 +97,7 @@ data class Pin(
     val id: Long, val title: String, val lat: Double, val lon: Double,
     val category: String = "", val opens: String = "", val closes: String = "",
     val phone: String = "", val notes: String = "", val building: String = "",
+    val outlineSrc: String = "", // where the outline came from: "ai" (imagery detector) | "osm" | "overture" | "basemap"
     val outline: String = "", // building outline, "lon,lat;lon,lat;..." (auto-detected from imagery, see Footprints.kt)
 )
 data class SearchHit(val name: String, val lat: Double, val lon: Double, val distanceM: Double? = null)
@@ -318,7 +319,7 @@ private fun savePins(ctx: Context, pins: List<Pin>) {
     pins.forEach {
         arr.put(JSONObject().put("id", it.id).put("title", it.title).put("lat", it.lat).put("lon", it.lon)
             .put("category", it.category).put("opens", it.opens).put("closes", it.closes)
-            .put("phone", it.phone).put("notes", it.notes).put("building", it.building).put("outline", it.outline))
+            .put("phone", it.phone).put("notes", it.notes).put("building", it.building).put("outline", it.outline).put("outlineSrc", it.outlineSrc))
     }
     ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).edit().putString(KEY_PINS, arr.toString()).apply()
 }
@@ -329,7 +330,7 @@ private fun loadPins(ctx: Context): List<Pin> = runCatching {
         val o = arr.getJSONObject(it)
         Pin(o.getLong("id"), o.getString("title"), o.getDouble("lat"), o.getDouble("lon"),
             o.optString("category"), o.optString("opens"), o.optString("closes"),
-            o.optString("phone"), o.optString("notes"), o.optString("building"), o.optString("outline"))
+            o.optString("phone"), o.optString("notes"), o.optString("building"), o.optString("outline"), o.optString("outlineSrc"))
     }
 }.getOrDefault(emptyList())
 
@@ -433,27 +434,35 @@ fun MapScreen() {
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    /** Detects the building outline under a pin from aerial imagery and stores it on the pin. [quiet]: no toast when it can't. */
+    /**
+     * Gives a pin its building outline. With the detector set up: aerial imagery + on-device model first, and the map's
+     * existing building (OSM / Overture / basemap) if that fails. Without models: the existing building straight away.
+     * [quiet]: no toast when nothing could be found.
+     */
     fun detectOutline(id: Long, quiet: Boolean = false) {
         val p = pins.firstOrNull { it.id == id } ?: return
         if (detecting != null) return
+        fun toast(msg: String) { if (!quiet) android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show() }
+        fun store(ring: List<DoubleArray>, src: String) {
+            val i = pins.indexOfFirst { it.id == id }
+            if (i < 0 || pins[i].lat != p.lat || pins[i].lon != p.lon) return // removed or moved meanwhile: result is stale
+            pins[i] = pins[i].copy(outline = Footprints.encode(ring), outlineSrc = src)
+            if (selected?.id == id) selected = pins[i]
+        }
+        // read the map's own buildings now (needs the main thread and the pin on screen)
+        val existing = map?.let { Footprints.existingAt(it, p.lat, p.lon, mapView.width, mapView.height) }
         if (!Footprints.ready(context)) {
-            if (!quiet) android.widget.Toast.makeText(context, Footprints.SETUP_HINT, android.widget.Toast.LENGTH_LONG).show()
+            if (existing != null) store(existing.ring, existing.src) else toast(Footprints.SETUP_HINT)
             return
         }
+        if (existing != null) store(existing.ring, existing.src) // show the map's own building at once; the imagery result replaces it
         detecting = id
         scope.launch {
             val res = Footprints.detect(context, p.lat, p.lon)
             detecting = null
-            val i = pins.indexOfFirst { it.id == id }
-            if (i < 0 || pins[i].lat != p.lat || pins[i].lon != p.lon) return@launch // removed or moved meanwhile: result is stale
-            when (res) {
-                is Footprints.Outcome.Ok -> {
-                    pins[i] = pins[i].copy(outline = Footprints.encode(res.ring))
-                    if (selected?.id == id) selected = pins[i]
-                }
-                is Footprints.Outcome.Fail ->
-                    if (!quiet) android.widget.Toast.makeText(context, res.msg, android.widget.Toast.LENGTH_LONG).show()
+            when {
+                res is Footprints.Outcome.Ok -> store(res.ring, "ai")
+                existing == null && res is Footprints.Outcome.Fail -> toast(res.msg)
             }
         }
     }
@@ -461,7 +470,7 @@ fun MapScreen() {
     fun addPin(title: String, lat: Double, lon: Double, building: String = ""): Pin {
         val p = Pin(nextId++, title, lat, lon, building = building)
         pins.add(p); selected = p
-        detectOutline(p.id, quiet = true) // outline appears a few seconds later, when the detector is set up
+        detectOutline(p.id, quiet = true) // existing building at once; the imagery detector (if set up) takes a few seconds
         return p
     }
 
@@ -539,7 +548,7 @@ fun MapScreen() {
                             val p = pins[i]
                             var moved = p.copy(building = Suggested.buildingAt(m, LatLng(p.lat, p.lon))) // may sit on another building now
                             val offBuilding = moved.outline.isEmpty() || !Footprints.contains(moved.outline, moved.lat, moved.lon)
-                            if (offBuilding) moved = moved.copy(outline = "") // left its building: drop the old outline
+                            if (offBuilding) moved = moved.copy(outline = "", outlineSrc = "") // left its building: drop the old outline
                             pins[i] = moved; selected = moved // card reopens with the new coordinates
                             if (offBuilding) detectOutline(moved.id, quiet = true) // ...and outline the new one
                         }
@@ -980,6 +989,10 @@ fun MapScreen() {
                     if (pin.phone.isNotEmpty()) Text(pin.phone, style = MaterialTheme.typography.bodySmall)
                     if (pin.notes.isNotEmpty()) Text(pin.notes, style = MaterialTheme.typography.bodySmall)
                     Text("%.5f, %.5f".format(pin.lat, pin.lon), style = MaterialTheme.typography.bodySmall)
+                    if (pin.outline.isNotEmpty()) Text("Outline: " + when (pin.outlineSrc) {
+                        "ai" -> "detected from imagery"; "osm" -> "OpenStreetMap building"
+                        "overture" -> "Overture suggested building"; "basemap" -> "basemap building"; else -> "saved" },
+                        style = MaterialTheme.typography.bodySmall)
                     Text("Long-press the pin, then drag to move it", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
@@ -989,7 +1002,7 @@ fun MapScreen() {
                         } else {
                             Spacer(Modifier.weight(1f))
                             if (pin.outline.isNotEmpty()) TextButton({
-                                pins.indexOfFirst { it.id == pin.id }.let { i -> if (i >= 0) { pins[i] = pins[i].copy(outline = ""); selected = pins[i] } }
+                                pins.indexOfFirst { it.id == pin.id }.let { i -> if (i >= 0) { pins[i] = pins[i].copy(outline = "", outlineSrc = ""); selected = pins[i] } }
                             }) { Text("Clear outline") }
                             TextButton({ detectOutline(pin.id) }) { Text(if (pin.outline.isEmpty()) "Detect outline" else "Re-detect") }
                         }

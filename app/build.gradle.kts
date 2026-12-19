@@ -39,6 +39,7 @@ android {
     // which needs the asset stored uncompressed in the APK.
     androidResources {
         noCompress += "pmtiles"
+        noCompress += "onnx" // bundled models (assets/models): stored as-is, so the APK size = the model size
     }
 
     compileOptions {

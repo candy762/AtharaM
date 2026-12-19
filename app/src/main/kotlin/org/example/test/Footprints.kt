@@ -16,7 +16,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
@@ -25,6 +28,7 @@ import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.MultiPolygon
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
 import java.io.File
@@ -70,7 +74,7 @@ object Footprints {
     private const val MIN_AREA_M2 = 12.0
     private const val MAX_AREA_M2 = 30000.0
     private const val MAX_SEED_SEARCH_PX = 12           // pin just outside the mask (on a wall): look this far for it
-    const val SETUP_HINT = "Outline detector not set up: see FOOTPRINTS.md (two .onnx model files needed)."
+    const val SETUP_HINT = "Outline detector not set up: put sam_encoder.onnx and sam_decoder.onnx in app/src/main/assets/models/ (see FOOTPRINTS.md)."
 
     sealed class Outcome {
         class Ok(val ring: List<DoubleArray>) : Outcome() // open ring of [lon, lat]
@@ -78,13 +82,35 @@ object Footprints {
     }
 
     // ------------------------------------------------------------------ model files
+    // Order: files pushed by adb (override), then the copies of the models bundled in the APK (assets/models/).
+    private const val ASSET_DIR = "models"
     private fun modelDirs(ctx: Context): List<File> = listOfNotNull(
         File(ctx.filesDir, "offline/models"),
         ctx.getExternalFilesDir(null)?.let { File(it, "offline/models") }, // adb push works here without root
     )
-    private fun find(ctx: Context, name: String) = modelDirs(ctx).map { File(it, name) }.firstOrNull { it.isFile }
+    private fun hasAsset(ctx: Context, name: String) =
+        runCatching { ctx.assets.list(ASSET_DIR)?.contains(name) == true }.getOrDefault(false)
 
-    fun ready(ctx: Context) = find(ctx, "sam_encoder.onnx") != null && find(ctx, "sam_decoder.onnx") != null
+    /** The model file to load; a bundled model is copied out of the APK once (again if the APK ships a different size). */
+    private fun find(ctx: Context, name: String): File? {
+        modelDirs(ctx).map { File(it, name) }.firstOrNull { it.isFile }?.let { return it }
+        if (!hasAsset(ctx, name)) return null
+        val dest = File(ctx.filesDir, "bundled-models/$name")
+        val size = runCatching { ctx.assets.openFd("$ASSET_DIR/$name").use { it.length } }.getOrDefault(-1L)
+        if (!dest.isFile || (size >= 0 && dest.length() != size)) {
+            runCatching {
+                dest.parentFile?.mkdirs()
+                val tmp = File(dest.path + ".tmp")
+                ctx.assets.open("$ASSET_DIR/$name").use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                dest.delete(); tmp.renameTo(dest)
+            }
+        }
+        return dest.takeIf { it.isFile }
+    }
+
+    private fun available(ctx: Context, name: String) = modelDirs(ctx).any { File(it, name).isFile } || hasAsset(ctx, name)
+
+    fun ready(ctx: Context) = available(ctx, "sam_encoder.onnx") && available(ctx, "sam_decoder.onnx")
 
     private fun imageryTemplate(ctx: Context): String {
         val f = modelDirs(ctx).map { File(it.parentFile, "imagery.txt") }.firstOrNull { it.isFile }
@@ -106,14 +132,42 @@ object Footprints {
     private class Mosaic(val bmp: Bitmap, val z: Int, val originX: Double, val originY: Double,
                          val seedX: Double, val seedY: Double)
 
-    private suspend fun fetchTile(template: String, z: Int, x: Int, y: Int): Bitmap? = withContext(Dispatchers.IO) {
+    private const val MAX_CACHE_BYTES = 300L * 1024 * 1024
+    private fun cacheRoot(ctx: Context) = File(ctx.filesDir, "imagery-cache")
+
+    /** Tiles are cached on the phone (per imagery source), so an area that was outlined once works offline afterwards. */
+    private suspend fun fetchTile(ctx: Context, template: String, z: Int, x: Int, y: Int): Bitmap? = withContext(Dispatchers.IO) {
+        val f = File(cacheRoot(ctx), "${template.hashCode().toUInt().toString(16)}/$z/$x/$y.tile")
+        if (f.isFile) {
+            val hit = BitmapFactory.decodeFile(f.absolutePath)
+            if (hit != null) { f.setLastModified(System.currentTimeMillis()); return@withContext hit }
+            f.delete()
+        }
         val url = template.replace("{z}", "$z").replace("{x}", "$x").replace("{y}", "$y")
         val c = URL(url).openConnection() as HttpURLConnection
         c.setRequestProperty("User-Agent", "org.example.test-maplibre-demo/1.0")
         c.connectTimeout = 8000; c.readTimeout = 8000
         try {
-            if (c.responseCode != 200) null else c.inputStream.use { BitmapFactory.decodeStream(it) }
+            if (c.responseCode != 200) return@withContext null
+            val bytes = c.inputStream.use { it.readBytes() }
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+            runCatching {
+                f.parentFile?.mkdirs()
+                val tmp = File(f.path + ".tmp"); tmp.writeBytes(bytes); f.delete(); tmp.renameTo(f)
+            }
+            bmp
         } catch (e: Exception) { null } finally { c.disconnect() }
+    }
+
+    /** Keeps the tile cache under [MAX_CACHE_BYTES] by deleting the least recently used tiles. */
+    private fun pruneCache(ctx: Context) {
+        val files = cacheRoot(ctx).walkTopDown().filter { it.isFile }.toList()
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_CACHE_BYTES) return
+        for (f in files.sortedBy { it.lastModified() }) {
+            total -= f.length(); f.delete()
+            if (total <= MAX_CACHE_BYTES * 8 / 10) break
+        }
     }
 
     private suspend fun fetchMosaic(ctx: Context, lat: Double, lon: Double): Mosaic? {
@@ -124,7 +178,7 @@ object Footprints {
             val half = GRID / 2
             val tiles = coroutineScope {
                 (0 until GRID * GRID).map { i ->
-                    async { fetchTile(template, z, cx - half + i % GRID, cy - half + i / GRID) }
+                    async { fetchTile(ctx, template, z, cx - half + i % GRID, cy - half + i / GRID) }
                 }.awaitAll()
             }
             if (tiles.any { it == null }) continue
@@ -323,6 +377,7 @@ object Footprints {
         if (!ready(ctx)) return Outcome.Fail(SETUP_HINT)
         val mosaic = runCatching { fetchMosaic(ctx, lat, lon) }.getOrNull()
             ?: return Outcome.Fail("Couldn't load aerial imagery here (offline, or no imagery at this spot).")
+        withContext(Dispatchers.IO) { runCatching { pruneCache(ctx) } }
         return try {
             val mask = lock.withLock { withContext(Dispatchers.Default) { segment(ctx, mosaic.bmp, mosaic.seedX, mosaic.seedY) } }
             withContext(Dispatchers.Default) { toOutcome(mask, mosaic, lat) }
@@ -353,9 +408,7 @@ object Footprints {
         s.split(";").map { v -> v.split(",").let { doubleArrayOf(it[0].toDouble(), it[1].toDouble()) } }
     }.getOrDefault(emptyList())
 
-    /** Ray casting; used to tell whether a moved pin is still on its building. */
-    fun contains(outline: String, lat: Double, lon: Double): Boolean {
-        val r = decode(outline)
+    private fun ringContains(r: List<DoubleArray>, lat: Double, lon: Double): Boolean {
         if (r.size < 3) return false
         var inside = false
         var j = r.size - 1
@@ -365,6 +418,41 @@ object Footprints {
             j = i
         }
         return inside
+    }
+
+    /** Ray casting; used to tell whether a moved pin is still on its building. */
+    fun contains(outline: String, lat: Double, lon: Double) = ringContains(decode(outline), lat, lon)
+
+    // ------------------------------------------------------------------ existing building data (no model needed)
+    class Existing(val ring: List<DoubleArray>, val src: String) // src: "osm" | "overture" | "basemap"
+
+    /**
+     * The building polygon the map already has under a point: OSM detail overlay first (full geometry), then the
+     * Overture "suggested" buildings, then the basemap's own building layer (its tiles can cut a building at a tile edge).
+     * Reads what is rendered, so the point must be on screen; call on the main thread. Null when there is nothing there.
+     */
+    fun existingAt(map: MapLibreMap, lat: Double, lon: Double, viewW: Int, viewH: Int): Existing? {
+        val st = map.style ?: return null
+        val pt = map.projection.toScreenLocation(LatLng(lat, lon))
+        if (pt.x < 0 || pt.y < 0 || pt.x > viewW || pt.y > viewH) return null
+        val basemap = st.layers.filterIsInstance<FillExtrusionLayer>().filter { it.id.contains("building") }.map { it.id to "basemap" }
+        for ((id, src) in listOf("osm-footprint-fill" to "osm", "suggested-fill" to "overture") + basemap) {
+            if (st.getLayer(id) == null) continue
+            for (f in map.queryRenderedFeatures(pt, id)) {
+                val ring = ringAround(f.geometry(), lat, lon) ?: continue
+                return Existing(ring, src)
+            }
+        }
+        return null
+    }
+
+    private fun ringAround(g: org.maplibre.geojson.Geometry?, lat: Double, lon: Double): List<DoubleArray>? {
+        val polys: List<Polygon> = when (g) { is Polygon -> listOf(g); is MultiPolygon -> g.polygons(); else -> return null }
+        val rings = polys.mapNotNull { p ->
+            p.outer()?.coordinates()?.map { doubleArrayOf(it.longitude(), it.latitude()) }
+        }.map { r -> if (r.size > 1 && r.first()[0] == r.last()[0] && r.first()[1] == r.last()[1]) r.dropLast(1) else r }
+            .filter { it.size >= 3 }
+        return rings.firstOrNull { ringContains(it, lat, lon) } ?: rings.firstOrNull()
     }
 
     // ------------------------------------------------------------------ map layers (always visible)
