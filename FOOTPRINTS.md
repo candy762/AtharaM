@@ -50,3 +50,14 @@ Put your own `{z}/{x}/{y}` template on one line in `offline/imagery.txt` next to
 - First detection of an area needs internet for the imagery; after that its tiles are cached.
 - Outlines are drawn under the pin symbols but may sit beneath the basemap's 3D buildings where the basemap already has one.
 - Detected outlines are model output, not survey data. Don't present them as official boundaries.
+
+## Reviewing and editing outlines (on this phone only)
+- Every auto-detected outline starts as a **draft**: dashed amber on the map, "Unreviewed" on the pin card.
+- **Looks right** confirms it (solid teal, "Confirmed by owner"). Before confirming, the app cross-checks and shows warnings
+  (it never blocks): the outline's own shape (too small / too large / crosses itself), pin outside the outline, another pin
+  within 10 m (duplicate?), phone GPS more than 100 m away (needs a recent fix), and the optional **address** typed in the editor
+  (geocoded with Android's Geocoder; skipped silently when offline or unavailable; flagged when > 250 m away).
+- **Edit outline / Trace outline** opens the corner editor: drag a white corner, tap a small dot on an edge to add a corner,
+  long-press a corner to delete it (minimum 3). **Save outline** runs the same checks, then confirms.
+- Dragging a pin off its building drops the outline (and detects the new building); dragging within it keeps it.
+- "Confirmed by owner" is a local label: there are no accounts, no server and no review queue yet, so nothing proves who confirmed it.

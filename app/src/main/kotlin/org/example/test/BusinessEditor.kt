@@ -57,6 +57,7 @@ fun BusinessDialog(pin: Pin, onSave: (Pin) -> Unit, onDismiss: () -> Unit) {
     var closes by remember { mutableStateOf(pin.closes) }
     var phone by remember { mutableStateOf(pin.phone) }
     var notes by remember { mutableStateOf(pin.notes) }
+    var address by remember { mutableStateOf(pin.address) }
     val noHours = opens.isBlank() && closes.isBlank()
     val hoursOk = noHours || (parseTime(opens) != null && parseTime(closes) != null)
 
@@ -79,6 +80,8 @@ fun BusinessDialog(pin: Pin, onSave: (Pin) -> Unit, onDismiss: () -> Unit) {
                         singleLine = true, isError = !hoursOk, modifier = Modifier.weight(1f))
                 }
                 if (!hoursOk) Text("Use 24-hour times like 08:00 and 17:00, or leave both empty.")
+                OutlinedTextField(address, { address = it }, label = { Text("Address (optional)") },
+                    supportingText = { Text("Only used to double-check the outline's position") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(phone, { phone = it }, label = { Text("Phone") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(notes, { notes = it }, label = { Text("Services, menu or notes") },
@@ -89,7 +92,7 @@ fun BusinessDialog(pin: Pin, onSave: (Pin) -> Unit, onDismiss: () -> Unit) {
         confirmButton = {
             TextButton(enabled = name.isNotBlank() && hoursOk, onClick = {
                 onSave(pin.copy(title = name.trim(), category = cat, opens = opens.trim(), closes = closes.trim(),
-                    phone = phone.trim(), notes = notes.trim()))
+                    phone = phone.trim(), notes = notes.trim(), address = address.trim()))
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
