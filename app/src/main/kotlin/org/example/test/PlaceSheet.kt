@@ -3,6 +3,7 @@ package org.example.test
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AColor
+import android.graphics.PointF
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -103,7 +104,11 @@ fun revealAbove(map: MapLibreMap, lat: Double, lon: Double, sheetPx: Float, view
     val p = map.projection.toScreenLocation(LatLng(lat, lon))
     if (p.y > viewH - sheetPx - 120f) {
         val target = (viewH - sheetPx) * 0.55f
-        map.easeCamera(CameraUpdateFactory.scrollBy(0f, p.y - target), 400)
+        val centre = map.cameraPosition.target ?: return
+        val c = map.projection.toScreenLocation(centre)
+        // move the camera centre down by the amount the pin has to rise (MapLibre has no scrollBy)
+        val moved = map.projection.fromScreenLocation(PointF(c.x, c.y + (p.y - target)))
+        map.easeCamera(CameraUpdateFactory.newLatLng(moved), 400)
     }
 }
 
