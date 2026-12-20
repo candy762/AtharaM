@@ -515,6 +515,14 @@ fun MapScreen() {
         if (styleVersion == 0) return@LaunchedEffect
         FpLayers.pushEdit(st, fp)
     }
+    // walk mode: draw the walked path, keep the screen on, and stop GPS when the screen goes away
+    LaunchedEffect(styleVersion, fp.gps.trackVersion) {
+        val st = map?.style ?: return@LaunchedEffect
+        if (styleVersion == 0) return@LaunchedEffect
+        FpLayers.pushTrack(st, fp.gps.track.toList())
+    }
+    LaunchedEffect(fp.gps.active) { mapView.keepScreenOn = fp.gps.active }
+    DisposableEffect(Unit) { onDispose { fp.gps.stop() } }
     // system back closes the footprint tool first
     BackHandler(enabled = fp.mode != FpMode.Off) { if (fp.isDirty) fp.confirmDiscard = true else fp.discard() }
 
@@ -927,7 +935,16 @@ fun MapScreen() {
         // ---- building polygon toolbar (draw / edit)
         FootprintToolbar(
             fp,
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
+            onStartWalk = {
+                if (!hasLocation) {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                } else if (!fp.gps.start(context)) {
+                    android.widget.Toast.makeText(context, "Turn on location (GPS) to mark corners", android.widget.Toast.LENGTH_LONG).show()
+                } else {
+                    fp.gps.latest?.let { flyTo(it.latitude, it.longitude, 19.0) }
+                }
+            },
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
                 .onSizeChanged { fpBarPx = it.height },
         )
 

@@ -53,3 +53,10 @@ points, tap a midpoint (○) to add one, select a point and **Remove point**, dr
 Undo/Redo. Tapping an OSM building outline (zoom 16+) copies it into the editor; tapping a saved polygon re-opens it.
 Each polygon stores name, business name, type (building / infrastructure), floors and height (height wins; floors x 3.2 m)
 and is extruded in 3D when it has a height. Polygons are saved locally (SharedPreferences key `footprints`, JSON).
+
+### Walk mode (GPS corners)
+In the footprint tool, **Walk mode** starts GPS: walk to each corner and tap **Mark corner**. Each corner stores latitude,
+longitude, accuracy (± m), UTC timestamp, altitude and fixes averaged (currently 1: the current fix is taken as is).
+The path you walk is drawn as a blue guide line (not saved). GPS corners have a blue ring; select one to see its data.
+Dragging a corner or moving the polygon clears that corner's GPS metadata. Saved format: ring entries are
+`[lat, lon]` or `[lat, lon, accuracyM, timeMs, altitudeM, fixes]`.

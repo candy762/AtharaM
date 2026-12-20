@@ -5,6 +5,11 @@ import android.content.Context
 import android.graphics.Color as AColor
 import android.graphics.PointF
 import android.graphics.RectF
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
@@ -14,7 +19,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -61,7 +68,19 @@ private const val FP_PREFS = "map_prefs"
 
 // ---------------------------------------------------------------- model
 
-data class Pt(val lat: Double, val lon: Double)
+/**
+ * A coordinate. Points captured by GPS ("Mark corner") also carry where they came from: horizontal accuracy (+/- m),
+ * UTC time (ms), altitude (m) and how many fixes were averaged. Dragging a point or moving the polygon clears this
+ * metadata, because the coordinate no longer is the raw GPS fix.
+ */
+data class Pt(
+    val lat: Double,
+    val lon: Double,
+    val accM: Float? = null,
+    val timeMs: Long? = null,
+    val altM: Double? = null,
+    val fixes: Int? = null,
+) { val fromGps: Boolean get() = accM != null || timeMs != null }
 
 /** A building / infrastructure footprint. [ring] is open (first point is not repeated), 3+ points when saved. */
 data class Footprint(
@@ -122,6 +141,70 @@ object FpGeo {
     fun centroid(r: List<Pt>) = Pt(r.sumOf { it.lat } / r.size, r.sumOf { it.lon } / r.size)
 }
 
+// ---------------------------------------------------------------- GPS walk-around
+
+/**
+ * Live GPS for "walk mode": keeps the latest fix (for Mark corner) and records the walked path as a guide line.
+ * The path is only a visual guide: it is not saved with the polygon.
+ */
+class FpGps {
+    var active by mutableStateOf(false); private set
+    var latest by mutableStateOf<Location?>(null); private set
+    var trackVersion by mutableIntStateOf(0); private set
+    val track = ArrayList<Pt>()
+
+    private var lm: LocationManager? = null
+    private val listener = object : LocationListener {
+        override fun onLocationChanged(location: Location) = onFix(location)
+    }
+
+    /** False when the GPS provider is switched off. Needs the location permission (checked by the caller). */
+    @SuppressLint("MissingPermission")
+    fun start(ctx: Context): Boolean {
+        if (active) return true
+        val m = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        if (!m.isProviderEnabled(LocationManager.GPS_PROVIDER)) return false
+        lm = m
+        latest = m.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+        m.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper())
+        active = true
+        return true
+    }
+
+    fun stop() { lm?.removeUpdates(listener); lm = null; active = false }
+
+    fun clearTrack() { track.clear(); trackVersion++; latest = null }
+
+    private fun onFix(loc: Location) {
+        latest = loc
+        if (loc.hasAccuracy() && loc.accuracy > 30f) return           // too rough to draw a guide line with
+        val p = ptOf(loc)
+        val prev = track.lastOrNull()
+        if (prev == null || distanceM(prev, p) >= 1.5f) { track.add(p); trackVersion++ }
+    }
+
+    /** The latest fix if it is recent enough to mark a corner with (else null). */
+    fun freshFix(): Location? = latest?.takeIf {
+        SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 10_000_000_000L
+    }
+
+    companion object {
+        fun ptOf(l: Location) = Pt(
+            lat = l.latitude, lon = l.longitude,
+            accM = if (l.hasAccuracy()) l.accuracy else null,
+            timeMs = l.time,
+            altM = if (l.hasAltitude()) l.altitude else null,
+            fixes = 1, // "take the current fix as is"
+        )
+
+        fun distanceM(a: Pt, b: Pt): Float {
+            val r = FloatArray(1)
+            Location.distanceBetween(a.lat, a.lon, b.lat, b.lon, r)
+            return r[0]
+        }
+    }
+}
+
 // ---------------------------------------------------------------- editor state
 
 enum class FpMode { Off, Draw, Edit }
@@ -139,6 +222,8 @@ class FootprintEditor(initial: List<Footprint>) {
     var confirmDiscard by mutableStateOf(false)
     var confirmDelete by mutableStateOf(false)
 
+    val gps = FpGps()
+
     private val undoStack = ArrayList<List<Pt>>()
     private val redoStack = ArrayList<List<Pt>>()
     private var historyTick by mutableIntStateOf(0)
@@ -153,12 +238,12 @@ class FootprintEditor(initial: List<Footprint>) {
     private fun resetHistory() { undoStack.clear(); redoStack.clear(); historyTick++; metaChanged = false }
 
     fun startDraw() {
-        resetHistory()
+        resetHistory(); gps.stop(); gps.clearTrack()
         draft = Footprint(id = nextId); isNew = true; selectedVertex = -1; mode = FpMode.Draw
     }
 
     fun startEdit(fp: Footprint, new: Boolean) {
-        resetHistory()
+        resetHistory(); gps.stop(); gps.clearTrack()
         draft = fp; isNew = new; selectedVertex = -1; mode = FpMode.Edit
     }
 
@@ -172,6 +257,7 @@ class FootprintEditor(initial: List<Footprint>) {
         startEdit(Footprint(id = nextId, name = name, floors = floors, ring = ring, osmKey = osmKey), true)
 
     private fun closeEditor() {
+        gps.stop(); gps.clearTrack()
         mode = FpMode.Off; draft = null; selectedVertex = -1
         detailsOpen = false; saveAfterDetails = false; confirmDiscard = false; confirmDelete = false
         resetHistory()
@@ -247,6 +333,17 @@ class FootprintEditor(initial: List<Footprint>) {
         if (d.ring.size < 3) return "Add at least 3 points"
         if (FpGeo.selfIntersects(d.ring)) return "The outline crosses itself - move a point"
         selectedVertex = -1; mode = FpMode.Edit
+        gps.stop() // the walked path stays on the map as a guide until the editor closes
+        return null
+    }
+
+    /** Mark a corner at the current GPS fix. Returns an error message or null. */
+    fun markCorner(): String? {
+        val d = draft ?: return null
+        val loc = gps.freshFix() ?: return "Waiting for a GPS fix…"
+        val p = FpGps.ptOf(loc)
+        d.ring.lastOrNull()?.let { if (FpGps.distanceM(it, p) < 1f) return "Same spot as the last corner - walk to the next one" }
+        addVertex(p)
         return null
     }
 
@@ -299,7 +396,11 @@ object FpStore {
                 type = o.optString("type", FP_BUILDING),
                 floors = if (o.has("floors")) o.getInt("floors") else null,
                 heightM = if (o.has("heightM")) o.getDouble("heightM") else null,
-                ring = (0 until r.length()).map { j -> r.getJSONArray(j).let { Pt(it.getDouble(0), it.getDouble(1)) } },
+                ring = (0 until r.length()).map { j ->
+                    val a = r.getJSONArray(j)
+                    fun num(i: Int): Double? = if (a.length() > i && !a.isNull(i)) a.getDouble(i) else null
+                    Pt(a.getDouble(0), a.getDouble(1), num(2)?.toFloat(), num(3)?.toLong(), num(4), num(5)?.toInt())
+                },
                 osmKey = if (o.has("osmKey")) o.getString("osmKey") else null,
             )
         }
@@ -309,7 +410,15 @@ object FpStore {
         val arr = JSONArray()
         list.forEach { f ->
             val o = JSONObject().put("id", f.id).put("name", f.name).put("business", f.business).put("type", f.type)
-                .put("ring", JSONArray().also { a -> f.ring.forEach { a.put(JSONArray().put(it.lat).put(it.lon)) } })
+                .put("ring", JSONArray().also { a ->
+                    // [lat, lon] for hand-placed points; [lat, lon, accuracyM, timeMs, altitudeM, fixes] for GPS corners
+                    f.ring.forEach { p ->
+                        val e = JSONArray().put(p.lat).put(p.lon)
+                        if (p.fromGps) e.put(p.accM?.toDouble() ?: JSONObject.NULL).put(p.timeMs ?: JSONObject.NULL)
+                            .put(p.altM ?: JSONObject.NULL).put(p.fixes ?: JSONObject.NULL)
+                        a.put(e)
+                    }
+                })
             f.floors?.let { o.put("floors", it) }
             f.heightM?.let { o.put("heightM", it) }
             f.osmKey?.let { o.put("osmKey", it) }
@@ -325,6 +434,7 @@ object FpLayers {
     private const val SAVED = "fp-saved-source"
     private const val EDIT = "fp-edit-source"
     private const val HANDLES = "fp-handles-source"
+    private const val TRACK = "fp-track-source"
 
     const val FILL = "fp-fill"
     const val EXTRUSION = "fp-extrusion"
@@ -340,7 +450,7 @@ object FpLayers {
     private fun kind(k: String) = Expression.eq(Expression.get("k"), Expression.literal(k))
 
     fun addLayers(style: Style) {
-        for (id in listOf(SAVED, EDIT, HANDLES))
+        for (id in listOf(SAVED, EDIT, HANDLES, TRACK))
             if (style.getSource(id) == null) style.addSource(GeoJsonSource(id, FeatureCollection.fromFeatures(emptyList<Feature>())))
 
         val belowBuildings = style.layers
@@ -361,6 +471,11 @@ object FpLayers {
         put(LineLayer("fp-line", SAVED).withProperties(
             lineColor(tint), lineWidth(3f), lineJoin(Property.LINE_JOIN_ROUND)))
 
+        // the path walked in walk mode (guide only)
+        put(LineLayer("fp-track", TRACK).withProperties(
+            lineColor(AColor.parseColor("#1c7ed6")), lineWidth(4f), lineOpacity(0.75f),
+            lineJoin(Property.LINE_JOIN_ROUND), lineCap(Property.LINE_CAP_ROUND)))
+
         // the shape being drawn / edited
         put(FillLayer("fp-edit-fill", EDIT).withProperties(fillColor(EDIT_COLOR), fillOpacity(0.25f))
             .also { it.setFilter(kind("area")) })
@@ -375,6 +490,9 @@ object FpLayers {
         put(CircleLayer(VTX, HANDLES).withProperties(
             circleRadius(9f), circleColor(AColor.WHITE),
             circleStrokeColor(EDIT_COLOR), circleStrokeWidth(3f)).also { it.setFilter(kind("v")) })
+        put(CircleLayer("fp-vtx-gps", HANDLES).withProperties(   // corners captured by GPS get a blue ring
+            circleRadius(9f), circleColor(AColor.WHITE),
+            circleStrokeColor(AColor.parseColor("#1c7ed6")), circleStrokeWidth(3.5f)).also { it.setFilter(kind("vg")) })
         put(CircleLayer("fp-vtx-sel", HANDLES).withProperties(
             circleRadius(11f), circleColor(EDIT_COLOR),
             circleStrokeColor(AColor.WHITE), circleStrokeWidth(3f)).also { it.setFilter(kind("vs")) })
@@ -406,6 +524,13 @@ object FpLayers {
         style.getSourceAs<GeoJsonSource>(SAVED)?.setGeoJson(FeatureCollection.fromFeatures(feats))
     }
 
+    fun pushTrack(style: Style, track: List<Pt>) {
+        val fc = if (track.size >= 2)
+            FeatureCollection.fromFeature(Feature.fromGeometry(LineString.fromLngLats(track.map { Point.fromLngLat(it.lon, it.lat) })))
+        else FeatureCollection.fromFeatures(emptyList<Feature>())
+        style.getSourceAs<GeoJsonSource>(TRACK)?.setGeoJson(fc)
+    }
+
     fun pushEdit(style: Style, ed: FootprintEditor) {
         val d = ed.draft
         val edit = ArrayList<Feature>()
@@ -427,7 +552,10 @@ object FpLayers {
                 }
                 handles.add(point(FpGeo.centroid(r), "c"))
             }
-            r.forEachIndexed { i, p -> handles.add(point(p, "v", i)) }
+            r.forEachIndexed { i, p ->
+                handles.add(point(p, "v", i))
+                if (p.fromGps) handles.add(point(p, "vg", i))
+            }
             ed.selectedVertex.takeIf { it in r.indices }?.let { handles.add(point(r[it], "vs", it)) }
         }
         style.getSourceAs<GeoJsonSource>(EDIT)?.setGeoJson(FeatureCollection.fromFeatures(edit))
@@ -584,14 +712,29 @@ object FpTap {
 // ---------------------------------------------------------------- UI
 
 @Composable
-fun FootprintToolbar(ed: FootprintEditor, modifier: Modifier = Modifier) {
+fun FootprintToolbar(ed: FootprintEditor, onStartWalk: () -> Unit, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val d = ed.draft
     if (ed.mode == FpMode.Off || d == null) return
     val pad = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
 
+    val gps = ed.gps
+    val acc = gps.latest?.takeIf { it.hasAccuracy() }?.accuracy
+    val sel = d.ring.getOrNull(ed.selectedVertex)
+    val selInfo = sel?.takeIf { it.fromGps }?.let { p ->
+        buildList {
+            add("Point ${ed.selectedVertex + 1}: GPS ±%.1f m".format(p.accM ?: 0f))
+            p.altM?.let { add("alt %.0f m".format(it)) }
+            p.timeMs?.let { add(java.text.DateFormat.getTimeInstance().format(java.util.Date(it))) }
+            p.fixes?.let { add("$it fix" + if (it == 1) "" else "es") }
+        }.joinToString(" · ")
+    }
+
     val title = if (ed.mode == FpMode.Draw) "Draw building footprint" else d.label
     val hint = when {
+        ed.mode == FpMode.Draw && gps.active ->
+            "Walk to each corner and tap Mark corner. The blue line is the path you walked. You can still tap the map to add points."
         ed.mode == FpMode.Draw && d.ring.isEmpty() ->
             "Tap the map to place points, or tap a building outline to edit it. Long-press to start a point on top of a building."
         ed.mode == FpMode.Draw -> "${d.ring.size} point(s). Tap Done to close the shape (3+ points)."
@@ -602,6 +745,29 @@ fun FootprintToolbar(ed: FootprintEditor, modifier: Modifier = Modifier) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
             Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            selInfo?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
+
+            if (ed.mode == FpMode.Draw) {
+                if (!gps.active) {
+                    FilledTonalButton(onStartWalk, Modifier.fillMaxWidth(), contentPadding = pad) { Text("Walk mode: mark corners with GPS") }
+                } else {
+                    Text(
+                        if (acc != null) "GPS ±%.0f m · %d path points".format(acc, gps.trackVersion.let { gps.track.size })
+                        else "Waiting for a GPS fix…",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            {
+                                val err = ed.markCorner()
+                                if (err != null) FpTap.toast(ctx, err) else haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            Modifier.weight(2f), contentPadding = pad,
+                        ) { Text("Mark corner") }
+                        OutlinedButton({ gps.stop() }, Modifier.weight(1f), contentPadding = pad) { Text("Stop") }
+                    }
+                }
+            }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ ed.undo() }, Modifier.weight(1f), enabled = ed.canUndo, contentPadding = pad) { Text("Undo") }
