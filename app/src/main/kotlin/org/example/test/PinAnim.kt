@@ -19,9 +19,9 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Select animation for the image pins: the tapped pin scales up slightly (spring overshoot, hinged at its tip so it
- * stays planted on its spot) while a blue highlight ring fades in, and stays that way until it is tapped again or
- * the empty map is tapped. Frames are pre-rendered per selection and swapped on a one-feature overlay layer, so the
+ * Select animation for the image pins: the tapped pin's body fades from its category colour to royal blue while a
+ * highlight ring fades in, and stays that way until it is tapped again or the empty map is tapped (then it fades back
+ * to the original colour). Frames are pre-rendered per selection and swapped on a one-feature overlay layer, so the
  * map keeps full control of placement. Taps do nothing else for now.
  */
 object PinAnim {

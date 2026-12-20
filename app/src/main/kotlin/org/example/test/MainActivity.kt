@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,7 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -356,7 +357,9 @@ fun MapScreen() {
     }
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
-    var selected by remember { mutableStateOf<Pin?>(null) }
+    var selected by remember { mutableStateOf<Pin?>(null) }          // a dropped pin whose sheet is open
+    var transitCardPx by remember { mutableIntStateOf(0) }           // measured height of the transit card (lifts the locate button)
+    var place by remember { mutableStateOf<PlaceInfo?>(null) }       // a map pin whose sheet is open
     val filterUi = remember { FilterUi(PoiFilter.options) }                                // always-visible category pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
@@ -427,12 +430,26 @@ fun MapScreen() {
                 val st = m.style
                 val hit = if (st == null) null else m.queryRenderedFeatures(pt, *PinAnim.tapLayers(st))
                     .firstOrNull { PinAnim.normalize(it) != null }
+                val before = PinAnim.current
                 PinAnim.onTap(scope, m, hit)
+                val norm = hit?.let { PinAnim.normalize(it) }
                 // a terminal pin: show where its vehicles go; anything else (or empty map) clears the route
-                val pid = hit?.let { PinAnim.normalize(it) }?.getStringProperty("pid")
+                val pid = norm?.getStringProperty("pid")
                 if (pid != null && pid.startsWith("transit:"))
                     Transit.select(scope, m, transitUi, pid.removePrefix("transit:"), cardPadPx)
                 else if (transitUi.terminal != null) Transit.clear(m, transitUi)
+                // info sheet: opens for the newly selected pin; closes on un-select, on a terminal (own card) or on empty map
+                val sheetPx = (PlaceSheetSpec.heightDp(context.resources.configuration.screenHeightDp) + 24f) * context.resources.displayMetrics.density
+                if (pid == null || pid == before || pid.startsWith("transit:")) { selected = null; place = null }
+                else if (pid.startsWith("drop:")) {
+                    place = null
+                    selected = pins.firstOrNull { it.id.toString() == pid.removePrefix("drop:") }
+                    selected?.let { revealAbove(m, it.lat, it.lon, sheetPx, mapView.height.toFloat()) }
+                } else {
+                    selected = null
+                    place = placeInfoOf(norm)
+                    place?.let { revealAbove(m, it.lat, it.lon, sheetPx, mapView.height.toFloat()) }
+                }
                 hit != null
             }
             m.addOnMapLongClickListener { latLng ->
@@ -579,7 +596,7 @@ fun MapScreen() {
     /** A text search starts fresh: reset the picked pills and the map filter, and drop the selected pin. */
     fun resetFilters() {
         filterUi.clear()
-        selected = null
+        selected = null; place = null
         map?.let { mp ->
             mp.style?.let { PoiFilter.set(it, emptyList()) }
             PinAnim.onTap(scope, mp, null)
@@ -719,13 +736,16 @@ fun MapScreen() {
                         if (pinHit != null && pinD <= mapD) {
                             PinAnim.onTap(scope, m, null)          // release any selected map place
                             flyTo(pinHit.lat, pinHit.lon, ZOOM_MEDIUM)
-                            selected = pinHit                      // opens the dropped pin's card
+                            place = null
+                            selected = pinHit                      // opens the dropped pin's sheet
                         } else if (hit != null && g != null) {
                             selected = null
                             flyTo(g.latitude(), g.longitude(), ZOOM_MEDIUM)
                             if (PinAnim.normalize(hit)?.getStringProperty("pid") != PinAnim.current) PinAnim.onTap(scope, m, hit)
+                            place = placeInfoOf(PinAnim.normalize(hit))
                         } else {
                             PinAnim.onTap(scope, m, null) // drop any selected pin: it may have just been filtered out
+                            selected = null; place = null
                             if (filterUi.options.isNotEmpty())
                                 android.widget.Toast.makeText(context, "None found on the loaded map. Zoom in or pan, then tap again.",
                                     android.widget.Toast.LENGTH_SHORT).show()
@@ -789,43 +809,39 @@ fun MapScreen() {
             }
         }
 
-        // ---- right-hand controls
-        Column(
-            Modifier.align(Alignment.CenterEnd).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
-            SmallFloatingActionButton(onClick = {
-                if (!hasLocation) {
-                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                } else map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation?.let {
-                    flyTo(it.latitude, it.longitude)
-                }
-            }) {
-                val c = LocalContentColor.current
-                Canvas(Modifier.size(24.dp).semantics { contentDescription = "My location" }) {
+        // ---- my-location button: bottom right; rides up above the place sheet / transit card with a 20 dp gap
+        run {
+            val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val sheetVisible = transitUi.terminal == null && (selected != null || place != null)
+            val target = when {
+                transitUi.terminal != null ->
+                    nav + 16.dp + with(androidx.compose.ui.platform.LocalDensity.current) { transitCardPx.toDp() } + 20.dp
+                sheetVisible ->
+                    PlaceSheetSpec.heightDp(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp).dp + nav + 20.dp
+                else -> nav + 16.dp
+            }
+            val bottom by animateDpAsState(target, label = "locate-button-lift")
+            SmallFloatingActionButton(
+                onClick = {
+                    if (!hasLocation) {
+                        permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    } else map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation?.let {
+                        flyTo(it.latitude, it.longitude)
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = bottom),
+                containerColor = androidx.compose.ui.graphics.Color.White,
+                contentColor = androidx.compose.ui.graphics.Color.Black,
+            ) {
+                // bullseye: black disc, white ring, black centre dot (proportions of the supplied icon)
+                Canvas(Modifier.size(26.dp).semantics { contentDescription = "My location" }) {
+                    val half = size.minDimension / 2
                     val ctr = Offset(size.width / 2, size.height / 2)
-                    val r = size.minDimension * 0.28f
-                    val w = 2.dp.toPx()
-                    drawCircle(c, radius = r, center = ctr, style = Stroke(w))          // ring
-                    drawCircle(c, radius = r * 0.45f, center = ctr)                      // center dot
-                    val tick = size.minDimension * 0.16f
-                    val edge = size.minDimension / 2
-                    drawLine(c, Offset(ctr.x, ctr.y - edge), Offset(ctr.x, ctr.y - edge + tick), w)
-                    drawLine(c, Offset(ctr.x, ctr.y + edge), Offset(ctr.x, ctr.y + edge - tick), w)
-                    drawLine(c, Offset(ctr.x - edge, ctr.y), Offset(ctr.x - edge + tick, ctr.y), w)
-                    drawLine(c, Offset(ctr.x + edge, ctr.y), Offset(ctr.x + edge - tick, ctr.y), w)
+                    drawCircle(androidx.compose.ui.graphics.Color.Black, radius = half * 213f / 256f, center = ctr)
+                    drawCircle(androidx.compose.ui.graphics.Color.White, radius = half * 149f / 256f, center = ctr)
+                    drawCircle(androidx.compose.ui.graphics.Color.Black, radius = half * 107f / 256f, center = ctr)
                 }
             }
-            SmallFloatingActionButton(onClick = {
-                val m = map ?: return@SmallFloatingActionButton
-                if (indoor) { indoor = false } else {
-                    val v = venue ?: Indoor.demoVenue(m.cameraPosition.target ?: LatLng(0.0, 0.0)).also { venue = it }
-                    level = 0; indoor = true
-                    flyTo(v.origin.latitude, v.origin.longitude, 19.0)
-                }
-            }) { Text(if (indoor) "Out" else "In") }
-            SmallFloatingActionButton(onClick = { showModels = true }) { Text("GLB") }
         }
 
         // ---- floor selector (indoor mode only)
@@ -852,22 +868,33 @@ fun MapScreen() {
                 onZoom = { map?.let { Transit.zoomToRoutes(it, transitUi, cardPadPx) } },
                 onRetry = { transitUi.terminal?.let { t -> map?.let { Transit.select(scope, it, transitUi, t.id, cardPadPx) } } },
                 onClose = { map?.let { m -> Transit.clear(m, transitUi); PinAnim.onTap(scope, m, null) } },
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp)
+                    .onSizeChanged { transitCardPx = it.height },
             )
         }
 
-        // ---- marker popup
-        if (transitUi.terminal == null) selected?.let { pin ->
-            Card(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(pin.title, style = MaterialTheme.typography.titleMedium)
-                    Text("%.5f, %.5f".format(pin.lat, pin.lon), style = MaterialTheme.typography.bodySmall)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton({ flyTo(pin.lat, pin.lon) }) { Text("Zoom") }
-                        TextButton({ pins.remove(pin); selected = null }) { Text("Remove") }
-                        TextButton({ selected = null }) { Text("Close") }
-                    }
+        // ---- place sheet (any selected pin except transit terminals, which keep their own card)
+        if (transitUi.terminal == null) {
+            val dropped = selected
+            val info = dropped?.let { PlaceInfo("drop:${it.id}", it.title, "drop", it.lat, it.lon) } ?: place
+            info?.let { inf ->
+                val distanceM = remember(inf.pid) {
+                    runCatching {
+                        map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation?.let { l ->
+                            val r = FloatArray(1)
+                            Location.distanceBetween(l.latitude, l.longitude, inf.lat, inf.lon, r)
+                            r[0]
+                        }
+                    }.getOrNull()
                 }
+                val close = { selected = null; place = null; map?.let { PinAnim.onTap(scope, it, null) }; Unit }
+                PlaceSheet(
+                    info = inf,
+                    distanceM = distanceM,
+                    onClose = close,
+                    onRemove = dropped?.let { pin -> { pins.remove(pin); close() } },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
         }
 

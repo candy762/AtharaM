@@ -39,7 +39,7 @@ object PinCats {
 }
 
 /**
- * Modern minimalist pin: rounded pin in a flat category colour (no gradients), a clean white centre disc carrying the category glyph in the
+ * Modern minimalist pin: pin with a dome, slanted sides and a sharp tip, in a flat category colour (no gradients), a clean white centre disc carrying the category glyph in the
  * category's ink colour, and a soft elevation shadow. Drawn once per category at runtime (no PNG assets) at 3x
  * (density 480): 40 x 48 dp at icon-size 1.0, which [PinSymbols.sizeBase] scales for the zoom level (0.8 at zoom 14 down to 0.7 from zoom 19).
  *
@@ -51,10 +51,10 @@ object PinImages {
     private const val H = 144
     private const val CX = 60f
     private const val CY = 52f        // centre of the round head
-    private const val R = 46f         // head radius
+    private const val TOP_Y = 6f      // top of the pin
     private const val TIP_Y = 132f    // 12 px of room under the tip for the shadow
-    private const val STRAIGHT = 42f  // length of the straight vertical sides below the head centre (~1/3 of the body)
     private const val DISC_R = 29f
+    private val ROYAL = Color.parseColor("#4169E1")   // body colour of the selected pin
 
     /** Selected frames: same tip-to-bottom margin as the normal pin, extra room on the sides/top for scale + ring. */
     private const val SEL_PAD_X = 22
@@ -74,36 +74,67 @@ object PinImages {
         Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.style = style; strokeWidth = width
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
 
-    /** Round head (top half circle), straight vertical sides, then a short taper to a softly rounded tip. */
-    private fun teardrop(): Path {
-        val lx = CX - R; val rx = CX + R          // left / right edge: the widest points of the head
-        val yEnd = CY + STRAIGHT                   // where the straight sides end and the taper begins
-        return Path().apply {
-            moveTo(lx, yEnd)
-            lineTo(lx, CY)                                              // straight left side, upwards
-            arcTo(RectF(CX - R, CY - R, CX + R, CY + R), 180f, 180f)    // round head, ends at (rx, CY)
-            lineTo(rx, yEnd)                                            // straight right side, downwards
-            cubicTo(rx, yEnd + 16f, CX + 6f, TIP_Y - 5f, CX, TIP_Y)     // taper to the tip (tangent to the side)
-            cubicTo(CX - 6f, TIP_Y - 5f, lx, yEnd + 16f, lx, yEnd)
-            close()
+    /**
+     * Right half of the pin outline, traced from the supplied pin shape (round dome, slanted sides, sharp tip).
+     * Cubic segments from the top centre down to the tip; per segment: c1x, c1y, c2x, c2y, endX, endY, with x as the
+     * offset from the pin's centre line [CX] and y in image px. The left half is the mirror image.
+     */
+    private val RIGHT = floatArrayOf(
+        3.19f, 6.00f, 6.45f, 6.39f, 9.58f, 7.02f,
+        12.72f, 7.65f, 15.87f, 8.56f, 18.83f, 9.79f,
+        21.78f, 11.02f, 24.69f, 12.55f, 27.29f, 14.40f,
+        29.89f, 16.25f, 32.35f, 18.46f, 34.42f, 20.88f,
+        36.49f, 23.31f, 38.29f, 26.08f, 39.71f, 28.95f,
+        41.12f, 31.81f, 42.14f, 34.94f, 42.89f, 38.05f,
+        43.64f, 41.16f, 44.14f, 44.41f, 44.22f, 47.61f,
+        44.29f, 50.80f, 43.99f, 54.06f, 43.36f, 57.19f,
+        42.73f, 60.32f, 41.57f, 63.38f, 40.44f, 66.39f,
+        39.32f, 69.40f, 37.98f, 72.34f, 36.59f, 75.25f,
+        35.21f, 78.15f, 33.67f, 80.99f, 32.13f, 83.82f,
+        30.59f, 86.64f, 28.97f, 89.43f, 27.33f, 92.20f,
+        25.68f, 94.97f, 23.97f, 97.70f, 22.24f, 100.41f,
+        20.51f, 103.13f, 18.74f, 105.82f, 16.95f, 108.49f,
+        15.15f, 111.17f, 13.32f, 113.82f, 11.46f, 116.45f,
+        9.61f, 119.08f, 7.74f, 121.71f, 5.83f, 124.30f,
+        3.92f, 126.89f, 1.94f, 129.43f, 0.00f, 132.00f,
+    )
+
+    /** Pin outline: dome on top, straight-ish slanted sides, sharp tip at ([CX], [TIP_Y]). */
+    private fun teardrop(): Path = Path().apply {
+        moveTo(CX, TOP_Y)
+        var i = 0
+        while (i < RIGHT.size) {            // right side, top -> tip
+            cubicTo(CX + RIGHT[i], RIGHT[i + 1], CX + RIGHT[i + 2], RIGHT[i + 3], CX + RIGHT[i + 4], RIGHT[i + 5])
+            i += 6
         }
+        var j = RIGHT.size - 6
+        while (j >= 0) {                    // left side: mirrored segments, tip -> top
+            val sx = if (j == 0) 0f else RIGHT[j - 2]
+            val sy = if (j == 0) TOP_Y else RIGHT[j - 1]
+            cubicTo(CX - RIGHT[j + 2], RIGHT[j + 3], CX - RIGHT[j], RIGHT[j + 1], CX - sx, sy)
+            j -= 6
+        }
+        close()
     }
 
-    private fun drawPin(c: Canvas, color: Int, glyph: String) {
+    /** [tint] 0..1 blends the pin body (fill, edge, shadow) from its category colour to [ROYAL]; glyph, disc and label keep the category colour. */
+    private fun drawPin(c: Canvas, color: Int, glyph: String, tint: Float = 0f) {
         val t = tones(color)
         val body = teardrop()
+        val fill = ColorUtils.blendARGB(t.mid, ROYAL, tint)
+        val deep = ColorUtils.blendARGB(t.bottom, ColorUtils.blendARGB(ROYAL, Color.BLACK, 0.32f), tint)
 
         // elevation: tight contact shadow at the tip + soft ambient shadow below the body
         c.drawOval(RectF(CX - 15f, TIP_Y - 3f, CX + 15f, TIP_Y + 5f),
             paint(0x59101828).apply { maskFilter = BlurMaskFilter(3.5f, BlurMaskFilter.Blur.NORMAL) })
         c.save(); c.translate(0f, 5f)
-        c.drawPath(body, paint(ColorUtils.setAlphaComponent(t.bottom, 0x66)).apply {
+        c.drawPath(body, paint(ColorUtils.setAlphaComponent(deep, 0x66)).apply {
             maskFilter = BlurMaskFilter(7f, BlurMaskFilter.Blur.NORMAL) })
         c.restore()
 
-        // body: flat category colour
-        c.drawPath(body, paint(t.mid))
-        c.drawPath(body, paint(ColorUtils.setAlphaComponent(t.bottom, 0x99), Paint.Style.STROKE, 1.6f)) // crisp edge
+        // body: flat category colour (royal blue when selected)
+        c.drawPath(body, paint(fill))
+        c.drawPath(body, paint(ColorUtils.setAlphaComponent(deep, 0x99), Paint.Style.STROKE, 1.6f)) // crisp edge
 
         // centre disc: clean white, barely-there lift
         c.drawCircle(CX, CY + 2f, DISC_R, paint(ColorUtils.setAlphaComponent(t.bottom, 0x55)).apply {
@@ -139,7 +170,18 @@ object PinImages {
         c.drawOval(RectF(CX - 25f, TIP_Y - 6f, CX + 25f, TIP_Y + 6f), paint(al(tn.mid, 0x99), Paint.Style.STROKE, 2.5f))
         c.drawPath(body, paint(al(tn.mid, 0x2E), Paint.Style.STROKE, 18f))
         c.drawPath(body, paint(al(tn.top, 0x80), Paint.Style.STROKE, 8f))
-        drawPin(c, color, glyph)
+        drawPin(c, color, glyph, a)   // body fades from its category colour to royal blue as the pin is selected
+        return bmp
+    }
+
+    /** A big round badge (white disc + category glyph in its ink colour) used as the picture in the place sheet. */
+    fun illustration(color: Int, glyph: String, px: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val k = px / (2f * DISC_R)
+        c.scale(k, k)
+        c.drawCircle(DISC_R, DISC_R, DISC_R, paint(Color.WHITE))
+        drawGlyph(c, glyph, DISC_R, DISC_R, Color.WHITE, tones(color).ink)
         return bmp
     }
 

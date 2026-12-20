@@ -38,3 +38,11 @@ While selected, the pin keeps a gentle idle sway (`SWAY_*` in PinAnim.kt), about
 Slate-blue highways/arterials, white local streets with light-gray borders, light-cyan water, mint parks,
 cool off-white background and land blocks. Applied on top of Liberty by matching layer ids / source-layers;
 edit the colour constants at the top of either file.
+
+## Place sheet (PlaceSheet.kt)
+Selecting a pin opens a light bottom sheet (about keyboard height, rounded top corners, X at the top right) with a
+picture, the name, a plain-language category and the distance from you. The picture is a category illustration; when
+online it is replaced by a photo if the place's OpenStreetMap entry has an `image` or `wikimedia_commons` tag
+(looked up by name via Overpass; no photo or no internet just keeps the illustration). The X, tapping the empty map,
+or tapping the selected pin again closes the sheet and un-selects the pin. Transit terminals keep their own card.
+Pins you dropped also show "Remove this pin". Height: `PlaceSheetSpec.heightDp`.
