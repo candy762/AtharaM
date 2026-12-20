@@ -356,9 +356,6 @@ fun MapScreen() {
     }
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
-    val captures = remember { mutableStateListOf<Capture>().apply { addAll(CaptureStore.load(context)) } }
-    var showCapture by remember { mutableStateOf(false) }
-    var selectedCapture by remember { mutableStateOf<Capture?>(null) }
     var selected by remember { mutableStateOf<Pin?>(null) }
     val filterUi = remember { FilterUi(PoiFilter.options) }                                // always-visible category pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
@@ -426,10 +423,6 @@ fun MapScreen() {
             }
             m.addOnMapClickListener { latLng ->
                 val pt = m.projection.toScreenLocation(latLng)
-                // a user-captured footprint/path: open its card
-                UserCaptures.hitId(m, pt.x, pt.y)?.let { id ->
-                    captures.firstOrNull { it.id == id }?.let { selectedCapture = it; selected = null; return@addOnMapClickListener true }
-                }
                 // tap a pin: it tilts in 3D (tap it again, or the empty map, to tilt it back). Nothing else for now.
                 val st = m.style
                 val hit = if (st == null) null else m.queryRenderedFeatures(pt, *PinAnim.tapLayers(st))
@@ -463,16 +456,8 @@ fun MapScreen() {
             Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
             ensureBuildingGround(style) // gray underlay beneath the extrusions (hides roof glitches)
             Transit.addLayers(style) // shaded terminal lots + route lines / tricycle zones
-            UserCaptures.addLayers(style) // footprints / paths captured with the camera (drawn on top)
             styleVersion++
         }
-    }
-
-    // --- captured footprints: persist, and push into the style whenever they (or the style) change
-    LaunchedEffect(captures.toList()) { CaptureStore.save(context, captures.toList()) }
-    LaunchedEffect(styleVersion, captures.toList()) {
-        if (styleVersion == 0) return@LaunchedEffect
-        map?.style?.let { UserCaptures.update(it, captures.toList()) }
     }
 
     // --- persist pins whenever they change
@@ -841,7 +826,6 @@ fun MapScreen() {
                 }
             }) { Text(if (indoor) "Out" else "In") }
             SmallFloatingActionButton(onClick = { showModels = true }) { Text("GLB") }
-            SmallFloatingActionButton(onClick = { showCapture = true }) { Text("Scan") }
         }
 
         // ---- floor selector (indoor mode only)
@@ -886,37 +870,6 @@ fun MapScreen() {
                 }
             }
         }
-
-        // ---- captured footprint card
-        if (transitUi.terminal == null && selected == null) selectedCapture?.let { c ->
-            Card(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(c.name, style = MaterialTheme.typography.titleMedium)
-                    Text(c.kind.label + (c.heightM?.let { " · %.1f m high".format(it) } ?: "") +
-                        " · ±%.1f m".format(c.accuracyM) + (if (c.squared) " · squared" else ""),
-                        style = MaterialTheme.typography.bodySmall)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton({ flyTo(c.pts.map { it[0] }.average(), c.pts.map { it[1] }.average(), 19.0) }) { Text("Zoom") }
-                        TextButton({ captures.remove(c); selectedCapture = null }) { Text("Delete") }
-                        TextButton({ selectedCapture = null }) { Text("Close") }
-                    }
-                }
-            }
-        }
-
-        // ---- outdoor footprint capture (camera), drawn over everything
-        if (showCapture) CaptureScreen(
-            nextId = (captures.maxOfOrNull { it.id } ?: 0L) + 1L,
-            onClose = { showCapture = false },
-            onSaveAll = { list ->
-                captures.addAll(list); showCapture = false
-                selectedCapture = list.singleOrNull()
-                if (list.isNotEmpty()) {
-                    val pts = list.flatMap { it.pts }
-                    flyTo(pts.map { it[0] }.average(), pts.map { it[1] }.average(), if (list.size == 1) 19.0 else 18.0)
-                }
-            },
-        )
 
         // ---- glTF model map (WebView: MapLibre GL JS + three.js), drawn over everything
         if (showModels) {

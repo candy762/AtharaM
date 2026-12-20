@@ -4,12 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.core.graphics.ColorUtils
 import org.maplibre.android.maps.Style
@@ -42,12 +39,11 @@ object PinCats {
 }
 
 /**
- * Modern minimalist pin: rounded teardrop with a vertical gradient (default: light cyan -> royal blue; every other
- * category keeps its own hue, graded the same way), a clean white centre disc carrying the category glyph in the
+ * Modern minimalist pin: rounded pin in a flat category colour (no gradients), a clean white centre disc carrying the category glyph in the
  * category's ink colour, and a soft elevation shadow. Drawn once per category at runtime (no PNG assets) at 3x
- * (density 480): 40 x 48 dp at icon-size 1.0, which [PinSymbols.sizeBase] scales for the zoom level.
+ * (density 480): 40 x 48 dp at icon-size 1.0, which [PinSymbols.sizeBase] scales for the zoom level (0.8 at zoom 14 down to 0.7 from zoom 19).
  *
- * Selected state: [makeSelected] bakes a scale-up and a blue highlight ring into the frame, so the map keeps full
+ * Selected state: [makeSelected] bakes a blue highlight ring into the frame, so the map keeps full
  * control of placement and the tip stays planted on its spot.
  */
 object PinImages {
@@ -57,12 +53,13 @@ object PinImages {
     private const val CY = 52f        // centre of the round head
     private const val R = 46f         // head radius
     private const val TIP_Y = 132f    // 12 px of room under the tip for the shadow
+    private const val STRAIGHT = 42f  // length of the straight vertical sides below the head centre (~1/3 of the body)
     private const val DISC_R = 29f
 
     /** Selected frames: same tip-to-bottom margin as the normal pin, extra room on the sides/top for scale + ring. */
     private const val SEL_PAD_X = 22
     private const val SEL_PAD_TOP = 28
-    const val SEL_SCALE = 1.16f
+    const val SEL_SCALE = 1f // no enlarge on select: only the highlight ring marks the selected pin
 
     private class Tones(val top: Int, val mid: Int, val bottom: Int, val ink: Int)
 
@@ -77,16 +74,17 @@ object PinImages {
         Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.style = style; strokeWidth = width
             strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
 
-    /** Round head, sides that leave the circle tangentially, and a softly rounded tip. */
+    /** Round head (top half circle), straight vertical sides, then a short taper to a softly rounded tip. */
     private fun teardrop(): Path {
-        val a = Math.toRadians(125.0)
-        val px = (R * Math.cos(a)).toFloat(); val py = (R * Math.sin(a)).toFloat()
-        val lx = CX + px; val rx = CX - px; val y = CY + py   // lower-left / lower-right tangent points
+        val lx = CX - R; val rx = CX + R          // left / right edge: the widest points of the head
+        val yEnd = CY + STRAIGHT                   // where the straight sides end and the taper begins
         return Path().apply {
-            moveTo(lx, y)
-            arcTo(RectF(CX - R, CY - R, CX + R, CY + R), 125f, 290f)  // ends at (rx, y)
-            cubicTo(rx - 14.7f, y + 10.3f, CX + 5f, TIP_Y - 4f, CX, TIP_Y)
-            cubicTo(CX - 5f, TIP_Y - 4f, lx + 14.7f, y + 10.3f, lx, y)
+            moveTo(lx, yEnd)
+            lineTo(lx, CY)                                              // straight left side, upwards
+            arcTo(RectF(CX - R, CY - R, CX + R, CY + R), 180f, 180f)    // round head, ends at (rx, CY)
+            lineTo(rx, yEnd)                                            // straight right side, downwards
+            cubicTo(rx, yEnd + 16f, CX + 6f, TIP_Y - 5f, CX, TIP_Y)     // taper to the tip (tangent to the side)
+            cubicTo(CX - 6f, TIP_Y - 5f, lx, yEnd + 16f, lx, yEnd)
             close()
         }
     }
@@ -103,22 +101,14 @@ object PinImages {
             maskFilter = BlurMaskFilter(7f, BlurMaskFilter.Blur.NORMAL) })
         c.restore()
 
-        // body: light top -> deep bottom
-        c.drawPath(body, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(CX, CY - R, CX, TIP_Y, intArrayOf(t.top, t.mid, t.bottom),
-                floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP) })
-        // soft sheen, upper left of the head
-        c.save(); c.clipPath(body)
-        c.drawCircle(CX - R * 0.35f, CY - R * 0.55f, R * 0.95f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(CX - R * 0.35f, CY - R * 0.55f, R * 0.95f, 0x59FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP) })
-        c.restore()
+        // body: flat category colour
+        c.drawPath(body, paint(t.mid))
         c.drawPath(body, paint(ColorUtils.setAlphaComponent(t.bottom, 0x99), Paint.Style.STROKE, 1.6f)) // crisp edge
 
         // centre disc: clean white, barely-there lift
         c.drawCircle(CX, CY + 2f, DISC_R, paint(ColorUtils.setAlphaComponent(t.bottom, 0x55)).apply {
             maskFilter = BlurMaskFilter(3f, BlurMaskFilter.Blur.NORMAL) })
-        c.drawCircle(CX, CY, DISC_R, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(CX, CY - DISC_R, CX, CY + DISC_R, 0xFFFFFFFF.toInt(), 0xFFEDF2F7.toInt(), Shader.TileMode.CLAMP) })
+        c.drawCircle(CX, CY, DISC_R, paint(Color.WHITE))
 
         drawGlyph(c, glyph, CX, CY, Color.WHITE, t.ink)
     }
@@ -285,7 +275,7 @@ object PinSymbols {
 
     /** On-screen size by zoom, shared by every pin layer so the selected pin matches the one it replaces. */
     fun sizeBase(): Expression = Expression.interpolate(Expression.linear(), Expression.zoom(),
-        Expression.stop(14, 0.8f), Expression.stop(19, 1f))
+        Expression.stop(14, 0.8f), Expression.stop(19, 0.7f))
 
     fun add(style: Style) {
         PinCats.COLOR.forEach { (cat, hex) ->
