@@ -1,7 +1,6 @@
 package org.example.test
 
 import androidx.camera.core.ImageProxy
-import android.graphics.Bitmap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -14,7 +13,7 @@ import kotlin.math.sqrt
 import kotlin.math.tan
 
 /**
- * Geometry for outdoor footprint capture. No Android dependencies except [CaptureEdges.render].
+ * Geometry for outdoor footprint capture. No Android dependencies except [CaptureEdges.gray].
  *
  * Frames: world = ENU (x east, y north, z up). Device = Android sensor frame held in portrait
  * (x right, y up the screen, z out of the screen). The back camera looks along -z.
@@ -187,12 +186,13 @@ object CaptureGeo {
     }
 }
 
-/** Grayscale + Canny edge rendering of camera frames, in portrait, at low resolution. */
-object CaptureEdges {
-    const val OUT_W = 240
+/** Upright grayscale frame ([w] x [h], 0..255) used as input for edge detection. */
+class GrayFrame(val g: IntArray, val w: Int, val h: Int)
 
-    /** Renders the Y plane of [img] upright at OUT_W wide. [edges]=false gives plain monochrome. */
-    fun render(img: ImageProxy, edges: Boolean): Bitmap {
+/** Grayscale downsampling and Canny edge detection of camera frames, in portrait, at low resolution. */
+object CaptureEdges {
+    /** Takes the Y plane of [img], rotates it upright and downsamples it to [outW] pixels wide. */
+    fun gray(img: ImageProxy, outW: Int): GrayFrame {
         val plane = img.planes[0]
         val buf = plane.buffer
         val rs = plane.rowStride
@@ -202,8 +202,8 @@ object CaptureEdges {
         val rot = img.imageInfo.rotationDegrees
         val uw = if (rot % 180 == 0) sw else sh
         val uh = if (rot % 180 == 0) sh else sw
-        val pw = OUT_W
-        val ph = (OUT_W.toLong() * uh / uw).toInt()
+        val pw = outW
+        val ph = (outW.toLong() * uh / uw).toInt()
         val g = IntArray(pw * ph)
         for (oy in 0 until ph) {
             val uy = oy * uh / ph
@@ -219,16 +219,7 @@ object CaptureEdges {
                 g[oy * pw + ox] = buf.get(sy * rs + sx * ps).toInt() and 0xFF
             }
         }
-        val px = IntArray(pw * ph)
-        if (!edges) {
-            for (i in px.indices) { val v = g[i]; px[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v }
-        } else {
-            val e = canny(g, pw, ph)
-            for (i in px.indices) {
-                px[i] = if (e[i]) 0xFF00E5FF.toInt() else { val v = g[i] / 4; (0xFF shl 24) or (v shl 16) or (v shl 8) or v }
-            }
-        }
-        return Bitmap.createBitmap(px, pw, ph, Bitmap.Config.ARGB_8888)
+        return GrayFrame(g, pw, ph)
     }
 
     /** Canny: 3x3 Gaussian, Sobel, non-maximum suppression, hysteresis. Thresholds adapt to the frame. */

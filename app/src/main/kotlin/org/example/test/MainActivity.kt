@@ -908,9 +908,13 @@ fun MapScreen() {
         if (showCapture) CaptureScreen(
             nextId = (captures.maxOfOrNull { it.id } ?: 0L) + 1L,
             onClose = { showCapture = false },
-            onSave = { c ->
-                captures.add(c); showCapture = false; selectedCapture = c
-                flyTo(c.pts.map { it[0] }.average(), c.pts.map { it[1] }.average(), 19.0)
+            onSaveAll = { list ->
+                captures.addAll(list); showCapture = false
+                selectedCapture = list.singleOrNull()
+                if (list.isNotEmpty()) {
+                    val pts = list.flatMap { it.pts }
+                    flyTo(pts.map { it[0] }.average(), pts.map { it[1] }.average(), if (list.size == 1) 19.0 else 18.0)
+                }
             },
         )
 

@@ -26,12 +26,10 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,23 +45,25 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicReference
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
-
-private enum class ViewMode(val label: String) { COLOR("Color"), MONO("Mono"), EDGES("Edges") }
-private enum class Step { CORNERS, HEIGHT_BASE, HEIGHT_TOP }
-private data class Corner(val lat: Double, val lon: Double, val errM: Double)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -72,16 +72,17 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * Full-screen outdoor capture. The user stands outside, taps each wall/ground corner in the camera view, and
- * optionally measures height. Each tap is converted to latitude/longitude from GPS + the phone's orientation
- * (see [CaptureGeo]). Nothing from the camera is stored or uploaded: only the resulting coordinates.
+ * Full-screen outdoor scan. The user walks around and points the camera at buildings; [WireScan] draws the 3D
+ * wireframe and [AutoFootprint] finds building outlines on its own, shown live on a mini map. "Review" lists the
+ * complete outlines; the ones the user confirms are saved together through [onSaveAll].
+ * Nothing from the camera is stored or uploaded: only the resulting coordinates.
  */
 @Composable
-fun CaptureScreen(nextId: Long, onClose: () -> Unit, onSave: (Capture) -> Unit) {
+fun CaptureScreen(nextId: Long, onClose: () -> Unit, onSaveAll: (List<Capture>) -> Unit) {
     val ctx = LocalContext.current
     BackHandler(onBack = onClose)
 
-    // the geometry assumes the phone is held upright, so lock to portrait while capturing
+    // the geometry assumes the phone is held upright, so lock to portrait while scanning
     DisposableEffect(Unit) {
         val act = ctx.findActivity()
         val prev = act?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -101,44 +102,34 @@ fun CaptureScreen(nextId: Long, onClose: () -> Unit, onSave: (Capture) -> Unit) 
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         if (!granted) {
             Column(Modifier.fillMaxSize().padding(24.dp), Arrangement.Center, Alignment.CenterHorizontally) {
-                Text("Camera and precise location are needed to capture footprints.", color = Color.White)
+                Text("Camera and precise location are needed to scan building footprints.", color = Color.White)
                 Spacer(Modifier.height(16.dp))
                 Button({ launcher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_FINE_LOCATION)) }) { Text("Allow") }
                 TextButton(onClose) { Text("Cancel") }
             }
-        } else CaptureBody(nextId, onClose, onSave)
+        } else CaptureBody(nextId, onClose, onSaveAll)
     }
 }
 
 @Composable
-private fun CaptureBody(nextId: Long, onClose: () -> Unit, onSave: (Capture) -> Unit) {
+private fun CaptureBody(nextId: Long, onClose: () -> Unit, onSaveAll: (List<Capture>) -> Unit) {
     val ctx = LocalContext.current
     val owner = LocalLifecycleOwner.current
 
     val pose = remember { PoseTracker(ctx) }
     DisposableEffect(Unit) { pose.start(); onDispose { pose.stop() } }
-
-    var mode by remember { mutableStateOf(ViewMode.COLOR) }
-    val modeRef = remember { AtomicReference(ViewMode.COLOR) }
-    val overlay = remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(mode) { modeRef.set(mode); if (mode == ViewMode.COLOR) overlay.value = null }
+    // the scan is anchored to where it started, so never carry it over between sessions
+    DisposableEffect(Unit) {
+        WireScan.clear(); WireScan.paused = false
+        onDispose { WireScan.paused = false; WireScan.clear() }
+    }
 
     var camH by remember { mutableDoubleStateOf(1.5) }
     // portrait tan(half-FOV): [horizontal, vertical]; replaced by the real lens values once the camera binds
     var tanHalf by remember { mutableStateOf(doubleArrayOf(tan(Math.toRadians(33.0)) * 0.75, tan(Math.toRadians(33.0)))) }
+    var review by remember { mutableStateOf<List<AutoFootprint.Candidate>?>(null) }
 
-    val corners = remember { mutableStateListOf<Corner>() }
-    var step by remember { mutableStateOf(Step.CORNERS) }
-    var baseHit by remember { mutableStateOf<CaptureGeo.Hit?>(null) }
-    var baseErr by remember { mutableDoubleStateOf(0.0) }
-    var height by remember { mutableStateOf<Double?>(null) }
-    var heightErr by remember { mutableStateOf<Double?>(null) }
-    var hint by remember { mutableStateOf("Aim at where a wall meets the ground and tap each corner.") }
-    var showSave by remember { mutableStateOf(false) }
-    var kind by remember { mutableStateOf(CaptureKind.BUILDING) }
-
-    // ---------------------------------------------------------------- camera
-    val previewView = remember { PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FIT_CENTER } }
+    // ---------------------------------------------------------------- camera (analysis only: no picture is shown)
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(owner) {
         val future = ProcessCameraProvider.getInstance(ctx)
@@ -146,227 +137,220 @@ private fun CaptureBody(nextId: Long, onClose: () -> Unit, onSave: (Capture) -> 
         future.addListener({
             val p = future.get()
             provider = p
-            val sel43 = ResolutionSelector.Builder()
-                .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()
             val selAnalysis = ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                 .setResolutionStrategy(ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
                 .build()
-            val preview = Preview.Builder().setResolutionSelector(sel43).build()
-                .also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val analysis = ImageAnalysis.Builder().setResolutionSelector(selAnalysis)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
             analysis.setAnalyzer(analysisExecutor) { img ->
                 try {
-                    val m = modeRef.get()
-                    if (m == ViewMode.COLOR) { if (overlay.value != null) overlay.value = null }
-                    else overlay.value = CaptureEdges.render(img, edges = m == ViewMode.EDGES).asImageBitmap()
+                    if (pose.hasFix && pose.accM <= 25.0)
+                        WireScan.ingest(img, pose.R.copyOf(), pose.lat, pose.lon, camH, tanHalf[0], tanHalf[1],
+                            pose.accM, pose.headingErrDeg)
                 } catch (_: Throwable) {
                 } finally { img.close() }
             }
             p.unbindAll()
-            val cam = p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+            val cam = p.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
             readTanHalfFov(cam)?.let { tanHalf = it }
         }, ContextCompat.getMainExecutor(ctx))
         onDispose { provider?.unbindAll(); analysisExecutor.shutdown() }
     }
 
-    // ---------------------------------------------------------------- tap -> coordinates
-    val onTap: (Double, Double) -> Unit = tap@{ nx, ny ->
-        if (!pose.hasFix) { hint = "Waiting for a GPS fix…"; return@tap }
-        val acc = pose.accM
-        if (acc > 25.0) { hint = "GPS is too weak (±${acc.toInt()} m). Move to open sky and wait."; return@tap }
-        val ray = CaptureGeo.worldRay(pose.R.copyOf(), nx, ny, tanHalf[0], tanHalf[1])
-        when (step) {
-            Step.CORNERS, Step.HEIGHT_BASE -> {
-                val hit = CaptureGeo.groundHit(ray, camH)
-                if (hit == null) {
-                    hint = "Tap a spot on the ground: at least ${CaptureGeo.MIN_DEPRESSION_DEG.toInt()}° below the horizon " +
-                        "and within ${CaptureGeo.MAX_RANGE_M.toInt()} m."
-                    return@tap
-                }
-                val err = CaptureGeo.cornerErrorM(hit, camH, acc, pose.headingErrDeg)
-                if (step == Step.CORNERS) {
-                    val ll = CaptureGeo.offset(pose.lat, pose.lon, hit.east, hit.north)
-                    corners.add(Corner(ll[0], ll[1], err))
-                    hint = "Corner ${corners.size} placed, %.0f m away (±%.1f m).".format(hit.range, err) +
-                        if (err > 5) " Get closer for better accuracy." else ""
-                } else {
-                    baseHit = hit; baseErr = err; step = Step.HEIGHT_TOP
-                    hint = "Now tap the roofline straight above that point."
-                }
-            }
-            Step.HEIGHT_TOP -> {
-                val bh = baseHit
-                val hgt = if (bh == null) null else CaptureGeo.heightFromTop(bh, ray, camH)
-                if (bh == null || hgt == null) { hint = "Tap higher, on the roofline above the point you marked."; return@tap }
-                height = hgt
-                heightErr = CaptureGeo.heightErrorM(bh, ray, camH, baseErr)
-                step = Step.CORNERS
-                hint = "Height %.1f m (±%.1f m). Keep tapping corners or Finish.".format(hgt, heightErr)
-            }
-        }
-    }
-    val currentOnTap by rememberUpdatedState(onTap)
-
     // ---------------------------------------------------------------- UI
+    @Suppress("UNUSED_VARIABLE")
+    val liveTick = pose.tick   // recompose with the sensors so the counts and hints stay live
+    val found = AutoFootprint.candidates
+    val complete = found.count { it.complete }
+    val partial = found.size - complete
+    val hint = when {
+        !pose.hasFix -> "Waiting for a GPS fix…"
+        pose.accM > 25.0 -> "GPS is too weak (±${pose.accM.toInt()} m). Move to open sky and wait."
+        found.isEmpty() -> "Walk around the area and keep the base of building walls in view, within about 20 m."
+        else -> "$complete building${if (complete == 1) "" else "s"} found" +
+            (if (partial > 0) ", $partial partial (look at another side)" else "") + ". Tap Review when done."
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         // the 3:4 camera area (matches the 4:3 sensor image in portrait)
         Box(Modifier.align(Alignment.Center).fillMaxWidth().aspectRatio(3f / 4f)) {
-            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
-            overlay.value?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
             Canvas(Modifier.fillMaxSize()) {
                 pose.tick // redraw whenever the pose updates
-                val w = size.width; val h = size.height
-                // crosshair
-                val cx = w / 2; val cy = h / 2
-                drawLine(Color.White.copy(alpha = 0.8f), Offset(cx - 18f, cy), Offset(cx + 18f, cy), 2f)
-                drawLine(Color.White.copy(alpha = 0.8f), Offset(cx, cy - 18f), Offset(cx, cy + 18f), 2f)
-                if (pose.hasFix && corners.isNotEmpty()) {
-                    val screen = corners.map { c ->
-                        CaptureGeo.project(pose.R, pose.lat, pose.lon, camH, c.lat, c.lon, tanHalf[0], tanHalf[1])
-                            ?.let { Offset(((it[0] + 1) / 2 * w).toFloat(), ((1 - it[1]) / 2 * h).toFloat()) }
-                    }
-                    val col = Color(android.graphics.Color.parseColor(kind.color))
-                    for (i in 0 until screen.size - 1) {
-                        val a = screen[i]; val b = screen[i + 1]
-                        if (a != null && b != null) drawLine(col, a, b, 5f)
-                    }
-                    if (kind.closed && screen.size >= 3) {
-                        val a = screen.last(); val b = screen.first()
-                        if (a != null && b != null) drawLine(col, a, b, 4f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)))
-                    }
-                    screen.forEach { s -> if (s != null) { drawCircle(Color.White, 11f, s); drawCircle(col, 7f, s) } }
+                if (pose.hasFix) {
+                    // 3D wireframe of the surroundings (white on black), then the detected buildings on top
+                    WireScan.draw(this, pose.R, pose.lat, pose.lon, camH, tanHalf[0], tanHalf[1])
+                    AutoFootprint.drawOverlay(this, pose.R, pose.lat, pose.lon, camH, tanHalf[0], tanHalf[1])
                 }
+                val cx = size.width / 2; val cy = size.height / 2
+                drawLine(Color.White.copy(alpha = 0.6f), Offset(cx - 14f, cy), Offset(cx + 14f, cy), 2f)
+                drawLine(Color.White.copy(alpha = 0.6f), Offset(cx, cy - 14f), Offset(cx, cy + 14f), 2f)
             }
-            // taps
-            Box(Modifier.fillMaxSize().pointerInput(Unit) {
-                detectTapGestures { off ->
-                    val nx = off.x / size.width * 2.0 - 1.0
-                    val ny = 1.0 - off.y / size.height * 2.0
-                    currentOnTap(nx, ny)
-                }
-            })
         }
 
-        // top: close, view modes, status
+        // top: close, clear, status
         Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClose) { Text("✕ Close", color = Color.White) }
                 Spacer(Modifier.weight(1f))
-                ViewMode.entries.forEach { m ->
-                    FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.label) },
-                        modifier = Modifier.padding(start = 6.dp))
-                }
+                TextButton({ WireScan.clear() }) { Text("Clear scan", color = Color.White) }
             }
             val gpsOk = pose.hasFix && pose.accM <= 10
             val compassOk = pose.compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
             Text(
                 (if (pose.hasFix) "GPS ±%.0f m".format(pose.accM) else "GPS searching…") +
                     "  ·  Compass ±%.0f°".format(pose.headingErrDeg) +
-                    (if (!compassOk) " (wave the phone in a figure 8)" else ""),
+                    (if (!compassOk) " (wave the phone in a figure 8)" else "") +
+                    "  ·  ${WireScan.count} edges",
                 color = if (gpsOk && compassOk) Color(0xFFB9F6CA) else Color(0xFFFFD180),
                 style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 12.dp),
             )
         }
 
-        // bottom: hint, camera height, actions
+        // live mini map (north up, centred on the phone)
+        MiniMap(pose, Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 84.dp, end = 8.dp))
+
+        // bottom: hint, camera height, review
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Text(hint, color = Color.White, style = MaterialTheme.typography.bodyMedium)
-            height?.let {
-                Text("Height %.1f m (±%.1f m)".format(it, heightErr ?: 0.0), color = Color(0xFFFFCC80),
-                    style = MaterialTheme.typography.labelLarge)
-            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Phone height", color = Color.White, style = MaterialTheme.typography.labelMedium)
                 TextButton({ camH = (camH - 0.1).coerceAtLeast(0.8) }) { Text("−", color = Color.White) }
                 Text("%.1f m".format(camH), color = Color.White)
                 TextButton({ camH = (camH + 0.1).coerceAtMost(2.2) }) { Text("+", color = Color.White) }
             }
-            val outlined = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    if (step != Step.CORNERS) { step = Step.CORNERS; hint = "Height measurement cancelled." }
-                    else if (corners.isNotEmpty()) corners.removeAt(corners.lastIndex)
-                }, colors = outlined) { Text("Undo") }
-                OutlinedButton(onClick = {
-                    if (step == Step.CORNERS) { step = Step.HEIGHT_BASE; hint = "Tap where the wall meets the ground." }
-                    else { step = Step.CORNERS; hint = "Height measurement cancelled." }
-                }, colors = outlined) { Text(if (step == Step.CORNERS) "Height" else "Cancel") }
-                Button(onClick = {
-                    if (corners.size < 2) hint = "Place at least 2 points (3 for a building)."
-                    else { if (corners.size < 3) kind = CaptureKind.PATH; showSave = true }
-                }) { Text("Finish (${corners.size})") }
-            }
+            Button(
+                onClick = {
+                    val list = AutoFootprint.candidates.filter { it.complete }
+                    if (list.isNotEmpty()) { WireScan.paused = true; review = list }
+                },
+                enabled = complete > 0,
+            ) { Text("Review ($complete)") }
         }
     }
 
-    if (showSave) SaveDialog(
-        corners = corners.toList(), kind = kind, onKind = { kind = it }, height = height, heightErr = heightErr,
-        onDismiss = { showSave = false },
-        onConfirm = { name, k, square ->
-            val mean = sqrt(corners.sumOf { it.errM * it.errM } / corners.size)
-            var pts = corners.map { doubleArrayOf(it.lat, it.lon) }
-            val squared = square && k.closed && pts.size >= 4
-            if (squared) {
-                val lat0 = pts[0][0]; val lon0 = pts[0][1]
-                pts = CaptureGeo.fromLocal(CaptureGeo.squareUp(CaptureGeo.toLocal(pts, lat0, lon0)), lat0, lon0)
-            }
-            onSave(Capture(
-                id = nextId, name = name.ifBlank { "${k.label} $nextId" }, kind = k, pts = pts,
-                heightM = height,
-                heightErrM = heightErr, accuracyM = mean, squared = squared, createdAt = System.currentTimeMillis(),
-            ))
-        },
-    )
+    review?.let { list ->
+        ReviewDialog(
+            list = list,
+            onDiscard = { c ->
+                AutoFootprint.dismiss(listOf(c.id))
+                val rest = list.filter { it.id != c.id }
+                if (rest.isEmpty()) { WireScan.paused = false; review = null } else review = rest
+            },
+            onCancel = { WireScan.paused = false; review = null },
+            onSave = { chosen ->
+                val o = WireScan.origin()
+                if (o != null && chosen.isNotEmpty()) {
+                    AutoFootprint.dismiss(chosen.map { it.id })
+                    onSaveAll(AutoFootprint.toCaptures(chosen, o[0], o[1], nextId))
+                }
+            },
+        )
+    }
 }
 
 @Composable
-private fun SaveDialog(
-    corners: List<Corner>, kind: CaptureKind, onKind: (CaptureKind) -> Unit,
-    height: Double?, heightErr: Double?,
-    onDismiss: () -> Unit, onConfirm: (String, CaptureKind, Boolean) -> Unit,
+private fun ReviewDialog(
+    list: List<AutoFootprint.Candidate>,
+    onDiscard: (AutoFootprint.Candidate) -> Unit,
+    onCancel: () -> Unit,
+    onSave: (List<AutoFootprint.Candidate>) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var square by remember { mutableStateOf(true) }
-    val local = remember(corners) {
-        CaptureGeo.toLocal(corners.map { doubleArrayOf(it.lat, it.lon) }, corners[0].lat, corners[0].lon)
-    }
-    val canSave = if (kind.closed) corners.size >= 3 else corners.size >= 2
-    val mean = sqrt(corners.sumOf { it.errM * it.errM } / corners.size)
+    val unchecked = remember { mutableStateListOf<Int>() }
+    val chosen = list.filter { it.id !in unchecked }
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Save capture") },
+        onDismissRequest = onCancel,
+        title = { Text("Review footprints") },
         text = {
-            Column {
-                OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") }, singleLine = true)
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CaptureKind.entries.forEach { k ->
-                        FilterChip(selected = kind == k, onClick = { onKind(k) }, label = { Text(k.label) })
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Untick any outline you do not want. Outlines are estimates: unseen sides are assumed rectangular.",
+                    style = MaterialTheme.typography.bodySmall)
+                list.forEach { c ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = c.id !in unchecked, onCheckedChange = { on ->
+                            if (on) unchecked.remove(c.id) else unchecked.add(c.id)
+                        })
+                        Column(Modifier.weight(1f)) {
+                            Text("Building ${c.id} · %.0f m²".format(c.areaM2))
+                            Text("%.0f × %.0f m · ±%.1f m".format(c.longM, c.shortM, c.errM) +
+                                (c.heightM?.let { " · about %.0f m high".format(it) } ?: ""),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton({ onDiscard(c) }) { Text("Discard") }
                     }
+                    if (c.errM > 5) Text("Accuracy is low. Scan again from closer.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                if (kind.closed && corners.size >= 4) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(square, { square = it })
-                    Text("  Square up corners", style = MaterialTheme.typography.bodyMedium)
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    (if (kind.closed) "Area %.0f m²".format(CaptureGeo.areaM2(local))
-                     else "Length %.0f m".format(CaptureGeo.lengthM(local, false))) +
-                        "\nPoints: ${corners.size}   Accuracy ≈ ±%.1f m".format(mean) +
-                        (height?.let { "\nHeight %.1f m (±%.1f m)".format(it, heightErr ?: 0.0) } ?: ""),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (mean > 5) Text("Accuracy is low. Getting closer to the walls improves it.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { TextButton({ onConfirm(name.trim(), kind, square) }, enabled = canSave) { Text("Save") } },
-        dismissButton = { TextButton(onDismiss) { Text("Keep editing") } },
+        confirmButton = { TextButton({ onSave(chosen) }, enabled = chosen.isNotEmpty()) { Text("Save ${chosen.size}") } },
+        dismissButton = { TextButton(onCancel) { Text("Keep scanning") } },
     )
+}
+
+/** Plan view, north up, centred on the phone: wall-base evidence, detected buildings and where the camera points. Tap to zoom. */
+@Composable
+private fun MiniMap(pose: PoseTracker, modifier: Modifier = Modifier) {
+    var half by remember { mutableDoubleStateOf(40.0) }   // metres from the centre to the edge
+    Box(
+        modifier.size(150.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xCC000000))
+            .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(10.dp))
+            .pointerInput(Unit) { detectTapGestures { half = if (half <= 20.0) 40.0 else if (half <= 40.0) 80.0 else 20.0 } },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            pose.tick
+            val p = WireScan.phoneEnu(pose.lat, pose.lon) ?: return@Canvas
+            val sc = (size.width / (2 * half)).toFloat()
+            val cx = size.width / 2; val cy = size.height / 2
+            fun at(e: Double, n: Double) = Offset(cx + ((e - p[0]) * sc).toFloat(), cy - ((n - p[1]) * sc).toFloat())
+
+            val step = if (half > 60.0) 20.0 else 10.0
+            var r = step
+            while (r < half * 1.42) {
+                drawCircle(Color(0x22FFFFFF), (r * sc).toFloat(), Offset(cx, cy), style = Stroke(1f))
+                r += step
+            }
+            val d = AutoFootprint.dots()
+            val dots = ArrayList<Offset>(d.size / 2)
+            var i = 0
+            while (i + 1 < d.size) { dots.add(at(d[i].toDouble(), d[i + 1].toDouble())); i += 2 }
+            if (dots.isNotEmpty()) drawPoints(dots, PointMode.Points, Color(0x88FFFFFF), 3f, StrokeCap.Round)
+
+            for (c in AutoFootprint.candidates) {
+                val path = Path().apply {
+                    c.corners.forEachIndexed { k, q ->
+                        val o = at(q[0], q[1])
+                        if (k == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y)
+                    }
+                    close()
+                }
+                if (c.complete) {
+                    drawPath(path, Color(0x55FF7A3D))
+                    drawPath(path, Color(0xFFFF7A3D), style = Stroke(2.5f))
+                } else {
+                    drawPath(path, Color(0xFFBBBBBB), style = Stroke(2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))))
+                }
+            }
+
+            // phone + view direction (device -z axis in world coordinates)
+            val th = atan2((-pose.R[2]).toDouble(), (-pose.R[5]).toDouble())
+            val len = 18.dp.toPx()
+            fun dir(a: Double) = Offset(cx + (sin(a) * len).toFloat(), cy - (cos(a) * len).toFloat())
+            val wedge = Path().apply {
+                moveTo(cx, cy)
+                val a = dir(th - 0.52); lineTo(a.x, a.y)
+                val b = dir(th + 0.52); lineTo(b.x, b.y)
+                close()
+            }
+            drawPath(wedge, Color(0x66FFFFFF))
+            drawCircle(Color.White, 4.dp.toPx(), Offset(cx, cy))
+        }
+        Text("N", color = Color(0xAAFFFFFF), style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 2.dp))
+        Text("±%.0f m".format(half), color = Color(0xAAFFFFFF), style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.align(Alignment.BottomStart).padding(4.dp))
+    }
 }
 
 /** tan(half-FOV) for the portrait image from the lens data: [horizontal, vertical], or null if unavailable. */
