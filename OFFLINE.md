@@ -46,3 +46,10 @@ online it is replaced by a photo if the place's OpenStreetMap entry has an `imag
 (looked up by name via Overpass; no photo or no internet just keeps the illustration). The X, tapping the empty map,
 or tapping the selected pin again closes the sheet and un-selects the pin. Transit terminals keep their own card.
 Pins you dropped also show "Remove this pin". Height: `PlaceSheetSpec.heightDp`.
+
+## Building polygons / pin footprints (Footprints.kt)
+The pin button under the my-location button opens the footprint tool: tap points, **Done** closes the shape, then drag
+points, tap a midpoint (○) to add one, select a point and **Remove point**, drag the black dot to move the whole polygon,
+Undo/Redo. Tapping an OSM building outline (zoom 16+) copies it into the editor; tapping a saved polygon re-opens it.
+Each polygon stores name, business name, type (building / infrastructure), floors and height (height wins; floors x 3.2 m)
+and is extruded in 3D when it has a height. Polygons are saved locally (SharedPreferences key `footprints`, JSON).

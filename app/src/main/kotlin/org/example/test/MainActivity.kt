@@ -11,6 +11,7 @@ import android.os.Looper
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -364,6 +365,8 @@ fun MapScreen() {
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }          // a dropped pin whose sheet is open
+    val fp = remember { FootprintEditor(FpStore.load(context)) }     // building-polygon ("pin footprint") tool
+    var fpBarPx by remember { mutableIntStateOf(0) }                 // measured height of the footprint toolbar (lifts the buttons)
     var transitCardPx by remember { mutableIntStateOf(0) }           // measured height of the transit card (lifts the locate button)
     var place by remember { mutableStateOf<PlaceInfo?>(null) }       // a map pin whose sheet is open
     val filterUi = remember { FilterUi(PoiFilter.options) }                                // always-visible category pills
@@ -430,12 +433,20 @@ fun MapScreen() {
                 infraTick++
                 saveCamera(context, m.cameraPosition)
             }
+            FpTouch.attach(mapView, m, fp) // drag vertices / midpoints / move-all handle while the footprint tool is active
             m.addOnMapClickListener { latLng ->
+                if (fp.mode != FpMode.Off) { FpTap.onMapTap(context, m, fp, latLng); return@addOnMapClickListener true }
                 val pt = m.projection.toScreenLocation(latLng)
                 // tap a pin: it tilts in 3D (tap it again, or the empty map, to tilt it back). Nothing else for now.
                 val st = m.style
                 val hit = if (st == null) null else m.queryRenderedFeatures(pt, *PinAnim.tapLayers(st))
                     .firstOrNull { PinAnim.normalize(it) != null }
+                // tap a saved building polygon (and no pin): open it for editing
+                if (hit == null && FpTap.openSavedAt(context, m, fp, latLng)) {
+                    selected = null; place = null; PinAnim.onTap(scope, m, null)
+                    if (transitUi.terminal != null) Transit.clear(m, transitUi)
+                    return@addOnMapClickListener true
+                }
                 val before = PinAnim.current
                 PinAnim.onTap(scope, m, hit)
                 val norm = hit?.let { PinAnim.normalize(it) }
@@ -459,7 +470,12 @@ fun MapScreen() {
                 hit != null
             }
             m.addOnMapLongClickListener { latLng ->
-                addPin("Dropped pin", latLng.latitude, latLng.longitude); true
+                when (fp.mode) {
+                    FpMode.Draw -> fp.addVertex(Pt(latLng.latitude, latLng.longitude)) // long-press: a point even on top of a building
+                    FpMode.Edit -> {}
+                    FpMode.Off -> addPin("Dropped pin", latLng.latitude, latLng.longitude)
+                }
+                true
             }
         }
     }
@@ -479,12 +495,28 @@ fun MapScreen() {
             Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
             ensureBuildingGround(style) // gray underlay beneath the extrusions (hides roof glitches)
             Transit.addLayers(style) // shaded terminal lots + route lines / tricycle zones
+            FpLayers.addLayers(style) // building polygons: saved shapes, 3D blocks, edit outline + handles
             styleVersion++
         }
     }
 
     // --- persist pins whenever they change
     LaunchedEffect(pins.toList()) { savePins(context, pins.toList()) }
+
+    // --- building polygons: persist, and push them (plus the edit outline / handles) into the style
+    LaunchedEffect(fp.saved.toList()) { FpStore.save(context, fp.saved.toList()) }
+    LaunchedEffect(styleVersion, fp.saved.toList(), fp.mode, fp.draft?.id) {
+        val st = map?.style ?: return@LaunchedEffect
+        if (styleVersion == 0) return@LaunchedEffect
+        FpLayers.pushSaved(st, fp)
+    }
+    LaunchedEffect(styleVersion, fp.draft, fp.selectedVertex, fp.mode) {
+        val st = map?.style ?: return@LaunchedEffect
+        if (styleVersion == 0) return@LaunchedEffect
+        FpLayers.pushEdit(st, fp)
+    }
+    // system back closes the footprint tool first
+    BackHandler(enabled = fp.mode != FpMode.Off) { if (fp.isDirty) fp.confirmDiscard = true else fp.discard() }
 
     // --- push pins into the style whenever they (or the style) change
     LaunchedEffect(styleVersion, pins.toList(), zoomKey) {
@@ -676,6 +708,8 @@ fun MapScreen() {
         if (searching) { kotlinx.coroutines.delay(300); showSearchHint = true } else showSearchHint = false
     }
 
+    FootprintDialogs(fp)
+
     if (confirmClearRecents) {
         AlertDialog(
             onDismissRequest = { confirmClearRecents = false },
@@ -828,6 +862,8 @@ fun MapScreen() {
             val nav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             val sheetVisible = transitUi.terminal == null && (selected != null || place != null)
             val target = when {
+                fp.mode != FpMode.Off ->
+                    nav + 12.dp + with(androidx.compose.ui.platform.LocalDensity.current) { fpBarPx.toDp() } + 20.dp
                 transitUi.terminal != null ->
                     nav + 16.dp + with(androidx.compose.ui.platform.LocalDensity.current) { transitCardPx.toDp() } + 20.dp
                 sheetVisible ->
@@ -843,7 +879,7 @@ fun MapScreen() {
                         flyTo(it.latitude, it.longitude)
                     }
                 },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = bottom),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = bottom + 48.dp), // sits above the pin button
                 containerColor = androidx.compose.ui.graphics.Color.White,
                 contentColor = androidx.compose.ui.graphics.Color.Black,
             ) {
@@ -856,7 +892,44 @@ fun MapScreen() {
                     drawCircle(androidx.compose.ui.graphics.Color.Black, radius = half * 107f / 256f, center = ctr)
                 }
             }
+
+            // ---- pin-footprint button: directly below the my-location button, same style.
+            //      Starts the building-polygon tool; while it is on the button turns black and a second tap closes the tool.
+            val fpActive = fp.mode != FpMode.Off
+            SmallFloatingActionButton(
+                onClick = {
+                    if (!fpActive) {
+                        selected = null; place = null
+                        map?.let { m ->
+                            PinAnim.onTap(scope, m, null)
+                            if (transitUi.terminal != null) Transit.clear(m, transitUi)
+                        }
+                        fp.startDraw()
+                        if ((map?.cameraPosition?.zoom ?: 0.0) < 16.0)
+                            android.widget.Toast.makeText(context, "Zoom in to street level to trace or pick buildings", android.widget.Toast.LENGTH_SHORT).show()
+                    } else if (fp.isDirty) fp.confirmDiscard = true else fp.discard()
+                },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = bottom),
+                containerColor = if (fpActive) androidx.compose.ui.graphics.Color.Black else androidx.compose.ui.graphics.Color.White,
+                contentColor = if (fpActive) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black,
+            ) {
+                // pin: disc on a rounded stem (proportions of the supplied 512 px icon)
+                val ink = if (fpActive) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black
+                Canvas(Modifier.size(28.dp).semantics { contentDescription = "Pin building footprint" }) {
+                    val k = size.minDimension / 512f
+                    drawLine(ink, Offset(255f * k, 240f * k), Offset(255f * k, 450f * k),
+                        strokeWidth = 30f * k, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawCircle(ink, radius = 106f * k, center = Offset(255f * k, 168f * k))
+                }
+            }
         }
+
+        // ---- building polygon toolbar (draw / edit)
+        FootprintToolbar(
+            fp,
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
+                .onSizeChanged { fpBarPx = it.height },
+        )
 
         // ---- floor selector (indoor mode only)
         if (indoor) venue?.let { v ->

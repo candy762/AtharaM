@@ -153,6 +153,9 @@ object Detail {
     private var pushedStyle: Style? = null
     private var pushedPinsKey = ""
 
+    /** The full OSM footprint feature for a key shown in the overlay (property "fkey"), or null if it was evicted. */
+    fun osmFootprint(key: String): Feature? = osmFlat[key]
+
     // ---------------------------------------------------------------- style
     fun addLayers(style: Style) {
         // 1. the style's own POI layers keep their collision/zoom rules; they just show the category pins
@@ -412,17 +415,20 @@ object Detail {
                 tags.optString("amenity") == "parking" -> "parking"
                 else -> "path"
             }
-            fun withProps(f: Feature): Feature = f.also {
+            fun withProps(f: Feature, key: String): Feature = f.also {
                 it.addStringProperty("kind", kind)
                 it.addStringProperty("highway", tags.optString("highway", ""))
+                it.addStringProperty("fkey", key)                          // key into osmFlat (used by the footprint editor)
+                it.addStringProperty("name", tags.optString("name", ""))
+                it.addStringProperty("levels", tags.optString("building:levels", ""))
             }
             if (type == "way") {
                 val g = el.optJSONArray("geometry") ?: continue
                 val pts = ring(g)
                 if (kind == "path") {
-                    if (pts.size >= 2) flat.add(Pair("$id#0", withProps(Feature.fromGeometry(LineString.fromLngLats(pts)))))
+                    if (pts.size >= 2) flat.add(Pair("$id#0", withProps(Feature.fromGeometry(LineString.fromLngLats(pts)), "$id#0")))
                 } else if (isClosed(pts)) {
-                    flat.add(Pair("$id#0", withProps(Feature.fromGeometry(Polygon.fromLngLats(listOf(pts))))))
+                    flat.add(Pair("$id#0", withProps(Feature.fromGeometry(Polygon.fromLngLats(listOf(pts))), "$id#0")))
                 }
             } else if (type == "relation") {
                 val members = el.optJSONArray("members") ?: continue
@@ -436,7 +442,7 @@ object Detail {
                 val outerRings = stitch(outers); val innerRings = stitch(inners)
                 outerRings.forEachIndexed { idx, o ->
                     val holes = innerRings.filter { inRing(it[0], o) }
-                    flat.add(Pair("$id#$idx", withProps(Feature.fromGeometry(Polygon.fromLngLats(listOf(o) + holes)))))
+                    flat.add(Pair("$id#$idx", withProps(Feature.fromGeometry(Polygon.fromLngLats(listOf(o) + holes)), "$id#$idx")))
                 }
             }
         }
