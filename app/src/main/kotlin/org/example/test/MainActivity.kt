@@ -324,6 +324,9 @@ private class OutlineEdit(val pinId: Long, val ring: MutableList<DoubleArray>) {
     var longPress: Runnable? = null
 }
 
+/** A new outline that overlaps existing buildings: the person picks "use the existing shape" or "trim mine". */
+private class PendingOverlap(val pinId: Long, val ring: List<DoubleArray>, val src: String?, val fromEditor: Boolean, val ov: Footprints.OverlapResult)
+
 /** Warnings found before confirming an outline; the person can still confirm. */
 private class PendingConfirm(val pinId: Long, val ring: List<DoubleArray>?, val src: String?, val msgs: List<String>, val fromEditor: Boolean)
 
@@ -417,6 +420,7 @@ fun MapScreen() {
     var editing by remember { mutableStateOf<Pin?>(null) } // business editor dialog
     var outlineEdit by remember { mutableStateOf<OutlineEdit?>(null) }  // outline corner editor
     var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) } // "check this outline" dialog
+    var pendingOverlap by remember { mutableStateOf<PendingOverlap?>(null) } // "overlaps an existing building" dialog
     var checking by remember { mutableStateOf(false) }
     val filterUi = remember { FilterUi(PoiFilter.options) }                                // always-visible category pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
@@ -795,7 +799,44 @@ fun MapScreen() {
         selected = pins.firstOrNull { it.id == oe.pinId }
     }
 
-    /** Runs the cross-checks; confirms straight away when clean, otherwise shows the warnings and lets the person decide. */
+    /**
+     * Last step before an outline counts as confirmed: it must not sit on top of an existing building. Looks at the OSM overlay,
+     * suggested buildings, the basemap's buildings and other pins' confirmed outlines. A clean outline is confirmed at once;
+     * an overlapping one asks: use the existing building's shape, or trim to the free space.
+     * An outline that already IS an existing building (OSM / Overture / basemap) skips this.
+     */
+    fun finishConfirm(pinId: Long, ring: List<DoubleArray>?, src: String?, fromEditor: Boolean) {
+        val p = pins.firstOrNull { it.id == pinId } ?: return
+        val r = ring ?: Footprints.decode(p.outline)
+        val m = map
+        if (m == null || !Footprints.isNewGeometry(src ?: p.outlineSrc) || r.size < 3) {
+            applyConfirm(pinId, ring, src); if (fromEditor) endEdit(); return
+        }
+        checking = true
+        scope.launch {
+            fun onScreen() = r.all { v ->
+                m.projection.toScreenLocation(LatLng(v[1], v[0])).let { it.x in 0f..mapView.width.toFloat() && it.y in 0f..mapView.height.toFloat() }
+            }
+            if (m.cameraPosition.zoom < 17.0 || !onScreen()) { // the building layers must be loaded and drawn to be compared with
+                flyTo(r.map { it[1] }.average(), r.map { it[0] }.average(), 18.5)
+                delay(1800)
+                Detail.request(scope, m, m.cameraPosition.zoom)
+                var waited = 0
+                while (Detail.loading && waited < 8000) { delay(300); waited += 300 }
+                delay(600)
+            }
+            val existing = Footprints.existingAround(m, r, mapView.width, mapView.height).toMutableList()
+            pins.filter { it.id != pinId && Footprints.statusOf(it) == "confirmed" && Footprints.isNewGeometry(it.outlineSrc) }.forEach { o ->
+                Footprints.decode(o.outline).takeIf { it.size >= 3 }?.let { existing += Footprints.Existing(it, "pin") }
+            }
+            val ov = withContext(Dispatchers.Default) { Footprints.overlapWith(r, existing) }
+            checking = false
+            if (ov == null) { applyConfirm(pinId, ring, src); if (fromEditor) endEdit() }
+            else pendingOverlap = PendingOverlap(pinId, r, src, fromEditor, ov)
+        }
+    }
+
+    /** Runs the cross-checks; goes on to the overlap check when clean, otherwise shows the warnings and lets the person decide. */
     fun confirmOutline(pinId: Long, ring: List<DoubleArray>?, src: String?, fromEditor: Boolean) {
         val p = pins.firstOrNull { it.id == pinId } ?: return
         val r = ring ?: Footprints.decode(p.outline)
@@ -804,7 +845,7 @@ fun MapScreen() {
         scope.launch {
             val msgs = Footprints.check(context, p, r, pins.toList(), gpsFix())
             checking = false
-            if (msgs.isEmpty()) { applyConfirm(pinId, ring, src); if (fromEditor) endEdit() }
+            if (msgs.isEmpty()) finishConfirm(pinId, ring, src, fromEditor)
             else pendingConfirm = PendingConfirm(pinId, ring, src, msgs, fromEditor)
         }
     }
@@ -1194,8 +1235,7 @@ fun MapScreen() {
                 confirmButton = {
                     TextButton({
                         pendingConfirm = null
-                        applyConfirm(pc.pinId, pc.ring, pc.src)
-                        if (pc.fromEditor) endEdit()
+                        finishConfirm(pc.pinId, pc.ring, pc.src, pc.fromEditor)
                     }) { Text("Confirm anyway") }
                 },
                 dismissButton = {
@@ -1203,6 +1243,45 @@ fun MapScreen() {
                         pendingConfirm = null
                         if (!pc.fromEditor) pins.firstOrNull { it.id == pc.pinId }?.let { startEdit(it) }
                     }) { Text(if (pc.fromEditor) "Keep editing" else "Edit outline") }
+                },
+            )
+        }
+
+        // ---- the outline overlaps an existing building: choose how to resolve it
+        pendingOverlap?.let { po ->
+            val ov = po.ov
+            AlertDialog(
+                onDismissRequest = { pendingOverlap = null },
+                title = { Text("Overlaps an existing building") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("About ${ov.sharePct}% of this outline (around ${ov.overlapM2.roundToInt()} m²) covers buildings that are already on the map (${ov.sources}). Two buildings can't share the same ground, so pick one:")
+                        Text("• Use the existing shape: your pin keeps that building's outline and nothing new is drawn." +
+                            (if (ov.snapSrc == "basemap") " (Basemap shapes can be cut off at map tile edges.)" else ""),
+                            style = MaterialTheme.typography.bodySmall)
+                        Text(if (ov.trimmed != null) "• Trim mine: keep only the part that is free (about ${Footprints.areaM2(ov.trimmed).roundToInt()} m²)."
+                             else "• Trim mine isn't possible: nothing usable would be left.", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        TextButton({
+                            pendingOverlap = null
+                            applyConfirm(po.pinId, ov.snapRing, if (ov.snapSrc == "pin") "manual" else ov.snapSrc)
+                            if (po.fromEditor) endEdit()
+                        }) { Text("Use the existing shape") }
+                        if (ov.trimmed != null) TextButton({
+                            pendingOverlap = null
+                            applyConfirm(po.pinId, ov.trimmed, "manual")
+                            if (po.fromEditor) endEdit()
+                        }) { Text("Trim mine") }
+                    }
+                },
+                dismissButton = {
+                    TextButton({
+                        pendingOverlap = null
+                        if (!po.fromEditor) pins.firstOrNull { it.id == po.pinId }?.let { startEdit(it) }
+                    }) { Text(if (po.fromEditor) "Keep editing" else "Edit outline") }
                 },
             )
         }

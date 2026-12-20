@@ -23,6 +23,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
@@ -34,6 +35,11 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.MultiPolygon
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
+import org.locationtech.jts.geom.Coordinate
+import org.locationtech.jts.geom.Geometry
+import org.locationtech.jts.geom.GeometryFactory
+import org.locationtech.jts.operation.union.UnaryUnionOp
+import org.locationtech.jts.simplify.DouglasPeuckerSimplifier
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -49,6 +55,7 @@ import kotlin.math.hypot
 import kotlin.math.asin
 import kotlin.math.sqrt
 import kotlin.math.min
+import kotlin.math.max
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -462,11 +469,17 @@ object Footprints {
     }
 
     // ------------------------------------------------------------------ map layers (always visible)
-    private const val SOURCE = "pin-footprint-source"
-    private const val FILL = "pin-footprint-fill"              // confirmed by the owner: solid teal
-    private const val LINE = "pin-footprint-line"
-    private const val FILL_DRAFT = "pin-footprint-fill-draft"  // unreviewed: dashed amber
+    private const val SOURCE = "pin-footprint-source"          // drafts only: dashed amber, drawn over whatever is there
+    private const val FILL_DRAFT = "pin-footprint-fill-draft"
     private const val LINE_DRAFT = "pin-footprint-line-draft"
+    // Confirmed outlines with NEW geometry (detected from imagery or drawn by hand) become buildings that look like the
+    // basemap's own: solid light gray, flat + extruded. (Ids avoid the word "building" on purpose: the basemap restyling
+    // and the overlap queries select layers by that word.)
+    private const val BUILD_SRC = "pin-built-source"
+    private const val BUILD_FLAT = "pinbld-flat"
+    private const val BUILD_3D = "pinbld-3d"
+    const val DEFAULT_HEIGHT_M = 6f                              // no height data for a hand-made building: about two storeys
+    private const val BUILDING_GRAY = "#D3D8DE"                  // same gray as MainActivity.solidBuildings()
     private const val EDIT_SRC = "outline-edit-source"         // the outline being edited (blue) ...
     private const val EDIT_PTS = "outline-edit-points"         // ... and its corner / mid-edge handles
     private const val EDIT_FILL = "outline-edit-fill"
@@ -474,28 +487,32 @@ object Footprints {
     private const val EDIT_MID = "outline-edit-mid"
     private const val EDIT_VERT = "outline-edit-vert"
 
+    /** Outline sources that are the map's own buildings (so nothing new is drawn for them once confirmed). */
+    private val EXISTING_SRCS = setOf("osm", "overture", "basemap")
+    fun isNewGeometry(src: String) = src !in EXISTING_SRCS
+
     /** Status of a pin's outline: "" (none), "draft" (auto-detected or not reviewed yet) or "confirmed" (owner said it looks right). */
     fun statusOf(p: Pin) = if (p.outline.isEmpty()) "" else p.outlineStatus.ifEmpty { "draft" }
 
-    /** Call after the pin symbol layers exist (Detail.addLayers): the outline sits just under the pins. */
+    /** Call after the pin symbol layers exist (Detail.addLayers): the outlines sit just under the pins. */
     fun addLayers(style: Style) {
         val empty = FeatureCollection.fromFeatures(emptyList<Feature>())
         if (style.getSource(SOURCE) == null) style.addSource(GeoJsonSource(SOURCE, empty))
+        if (style.getSource(BUILD_SRC) == null) style.addSource(GeoJsonSource(BUILD_SRC, empty))
         if (style.getSource(EDIT_SRC) == null) style.addSource(GeoJsonSource(EDIT_SRC, empty))
         if (style.getSource(EDIT_PTS) == null) style.addSource(GeoJsonSource(EDIT_PTS, empty))
         fun put(l: org.maplibre.android.style.layers.Layer) {
             if (style.getLayer(l.id) != null) return
             if (style.getLayer(PinSymbols.LAYER) != null) style.addLayerBelow(l, PinSymbols.LAYER) else style.addLayer(l)
         }
-        val confirmed = Expression.eq(Expression.get("status"), Expression.literal("confirmed"))
-        val notConfirmed = Expression.neq(Expression.get("status"), Expression.literal("confirmed"))
+        val gray = AColor.parseColor(BUILDING_GRAY)
+        put(FillLayer(BUILD_FLAT, BUILD_SRC).withProperties(fillColor(gray), fillOutlineColor(gray), fillOpacity(1f)))
+        put(FillExtrusionLayer(BUILD_3D, BUILD_SRC).apply { minZoom = 14f }.withProperties(
+            fillExtrusionColor(gray), fillExtrusionHeight(Expression.get("h")), fillExtrusionBase(0f), fillExtrusionOpacity(1f)))
         val width = lineWidth(Expression.interpolate(Expression.linear(), Expression.zoom(),
             Expression.stop(14, 1.2f), Expression.stop(20, 3.5f)))
-        put(FillLayer(FILL, SOURCE).withFilter(confirmed).withProperties(fillColor(AColor.parseColor("#12b886")), fillOpacity(0.22f)))
-        put(LineLayer(LINE, SOURCE).withFilter(confirmed).withProperties(
-            lineColor(AColor.parseColor("#0b7a5a")), width, lineJoin(Property.LINE_JOIN_ROUND)))
-        put(FillLayer(FILL_DRAFT, SOURCE).withFilter(notConfirmed).withProperties(fillColor(AColor.parseColor("#fab005")), fillOpacity(0.18f)))
-        put(LineLayer(LINE_DRAFT, SOURCE).withFilter(notConfirmed).withProperties(
+        put(FillLayer(FILL_DRAFT, SOURCE).withProperties(fillColor(AColor.parseColor("#fab005")), fillOpacity(0.18f)))
+        put(LineLayer(LINE_DRAFT, SOURCE).withProperties(
             lineColor(AColor.parseColor("#e67700")), width, lineDasharray(arrayOf(2f, 2f)), lineJoin(Property.LINE_JOIN_ROUND)))
         // editor overlay: on top of everything, so the handles are always reachable
         val blue = AColor.parseColor("#1c7ed6")
@@ -510,18 +527,30 @@ object Footprints {
             .withProperties(circleRadius(9f), circleColor(AColor.WHITE), circleStrokeColor(blue), circleStrokeWidth(3f)))
     }
 
-    /** Draws every pin's stored outline, except [hideId]'s (that one is being edited and drawn by [renderEdit]). */
+    /**
+     * Drafts are drawn dashed amber. Confirmed outlines with new geometry are drawn as buildings (gray, flat + extruded);
+     * confirmed outlines that are the map's own buildings draw nothing extra. [hideId]'s outline is being edited.
+     */
     fun render(style: Style, pins: List<Pin>, hideId: Long? = null) {
-        val feats = pins.mapNotNull { p ->
-            if (p.id == hideId) return@mapNotNull null
+        fun polygon(p: Pin): Feature? {
             val ring = decode(p.outline)
-            if (ring.size < 3) return@mapNotNull null
+            if (ring.size < 3) return null
             val pts = (ring + listOf(ring.first())).map { Point.fromLngLat(it[0], it[1]) }
-            Feature.fromGeometry(Polygon.fromLngLats(listOf(pts))).also {
-                it.addStringProperty("pid", "drop:${p.id}"); it.addStringProperty("status", statusOf(p))
-            }
+            return Feature.fromGeometry(Polygon.fromLngLats(listOf(pts)))
         }
-        style.getSourceAs<GeoJsonSource>(SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(feats))
+        val drafts = ArrayList<Feature>(); val built = ArrayList<Feature>(); val seen = HashSet<String>()
+        for (p in pins) {
+            if (p.id == hideId) continue
+            val st = statusOf(p)
+            if (st.isEmpty()) continue
+            val f = polygon(p) ?: continue
+            if (st == "confirmed") {
+                if (isNewGeometry(p.outlineSrc) && seen.add(p.outline)) // pins that share a building draw it once
+                    built += f.also { it.addNumberProperty("h", DEFAULT_HEIGHT_M) }
+            } else drafts += f.also { it.addStringProperty("pid", "drop:${p.id}") }
+        }
+        style.getSourceAs<GeoJsonSource>(SOURCE)?.setGeoJson(FeatureCollection.fromFeatures(drafts))
+        style.getSourceAs<GeoJsonSource>(BUILD_SRC)?.setGeoJson(FeatureCollection.fromFeatures(built))
     }
 
     /** Draws the outline being edited with its corner handles (white dots) and mid-edge handles (small dots). null clears it. */
@@ -644,4 +673,94 @@ object Footprints {
         }
         return w
     }
+
+    // ------------------------------------------------------------------ overlap with existing buildings
+    /** Outer rings of every polygon in a geometry. */
+    private fun allRings(g: org.maplibre.geojson.Geometry?): List<List<DoubleArray>> {
+        val polys: List<Polygon> = when (g) { is Polygon -> listOf(g); is MultiPolygon -> g.polygons(); else -> return emptyList() }
+        return polys.mapNotNull { p -> p.outer()?.coordinates()?.map { doubleArrayOf(it.longitude(), it.latitude()) } }
+            .map { r -> if (r.size > 1 && r.first()[0] == r.last()[0] && r.first()[1] == r.last()[1]) r.dropLast(1) else r }
+            .filter { it.size >= 3 }
+    }
+
+    /**
+     * Every existing building polygon that is drawn under the outline's screen box: OSM overlay, suggested (Overture), then the
+     * basemap's flat building layers (the flat ones on purpose: 3D walls of tall neighbours would show up as false overlaps).
+     * Needs the outline on screen at a zoom where those layers are drawn. Main thread.
+     */
+    fun existingAround(map: MapLibreMap, ring: List<DoubleArray>, viewW: Int, viewH: Int): List<Existing> {
+        val st = map.style ?: return emptyList()
+        val pts = ring.map { map.projection.toScreenLocation(LatLng(it[1], it[0])) }
+        val pad = 12f
+        val rect = RectF(
+            (pts.minOf { it.x } - pad).coerceIn(0f, viewW.toFloat()), (pts.minOf { it.y } - pad).coerceIn(0f, viewH.toFloat()),
+            (pts.maxOf { it.x } + pad).coerceIn(0f, viewW.toFloat()), (pts.maxOf { it.y } + pad).coerceIn(0f, viewH.toFloat()))
+        if (rect.width() <= 0f || rect.height() <= 0f) return emptyList()
+        val basemap = st.layers.filterIsInstance<FillLayer>()
+            .filter { it.id.contains("building") && it.id != "building-ground-fill" }.map { it.id to "basemap" }
+        val out = ArrayList<Existing>()
+        for ((id, src) in listOf("osm-footprint-fill" to "osm", "suggested-fill" to "overture") + basemap) {
+            if (st.getLayer(id) == null) continue
+            for (f in map.queryRenderedFeatures(rect, id)) allRings(f.geometry()).forEach { out += Existing(it, src) }
+        }
+        return out
+    }
+
+    class OverlapResult(
+        val sharePct: Int,                 // how much of the new outline lies on existing buildings
+        val overlapM2: Double,
+        val sources: String,               // e.g. "OpenStreetMap, basemap"
+        val snapRing: List<DoubleArray>,   // the existing building that overlaps most
+        val snapSrc: String,
+        val trimmed: List<DoubleArray>?,   // the outline minus every existing building (null if nothing usable is left)
+    )
+
+    private val gf = GeometryFactory()
+    private val srcLabel = mapOf("osm" to "OpenStreetMap", "overture" to "suggested buildings", "basemap" to "the basemap", "pin" to "another saved outline")
+
+    /** Local-metre JTS polygon; repairs bow-ties. */
+    private fun jts(ring: List<DoubleArray>, lat0: Double, lon0: Double): Geometry? = runCatching {
+        val l = local(ring, lat0, lon0)
+        val c = (l + listOf(l.first())).map { Coordinate(it[0], it[1]) }.toTypedArray()
+        val poly = gf.createPolygon(c)
+        if (poly.isValid) poly else poly.buffer(0.0)
+    }.getOrNull()
+
+    private fun fromJts(g: Geometry, lat0: Double, lon0: Double): List<DoubleArray>? {
+        var best: org.locationtech.jts.geom.Polygon? = null
+        for (i in 0 until g.numGeometries) {
+            val part = g.getGeometryN(i) as? org.locationtech.jts.geom.Polygon ?: continue
+            if (best == null || part.area > best.area) best = part
+        }
+        val b = best ?: return null
+        val kx = 111320.0 * cos(Math.toRadians(lat0)); val ky = 110540.0
+        val cs = b.exteriorRing.coordinates.dropLast(1)
+        return cs.map { doubleArrayOf(lon0 + it.x / kx, lat0 + it.y / ky) }.takeIf { it.size >= 3 }
+    }
+
+    /**
+     * Compares a new outline with [existing] polygons (map buildings + other pins' confirmed outlines).
+     * null = no meaningful overlap (slivers where neighbours touch are ignored). Heavy-ish: call off the main thread.
+     */
+    fun overlapWith(mine: List<DoubleArray>, existing: List<Existing>): OverlapResult? = runCatching {
+        val lat0 = mine.map { it[1] }.average(); val lon0 = mine.map { it[0] }.average()
+        val me = jts(mine, lat0, lon0) ?: return@runCatching null
+        val myArea = me.area
+        if (myArea < 1.0) return@runCatching null
+        class Cand(val ex: Existing, val g: Geometry, val inter: Double)
+        val cands = existing.mapNotNull { ex ->
+            val g = jts(ex.ring, lat0, lon0) ?: return@mapNotNull null
+            if (!me.intersects(g)) null else Cand(ex, g, me.intersection(g).area)
+        }.filter { it.inter >= max(4.0, 0.03 * myArea) }
+        if (cands.isEmpty()) return@runCatching null
+        val union = UnaryUnionOp.union(cands.map { it.g })
+        val ov = me.intersection(union).area
+        val best = cands.maxByOrNull { it.inter }!!
+        val rest = DouglasPeuckerSimplifier.simplify(me.difference(union), 0.2)
+        val trimmed = fromJts(rest, lat0, lon0)?.takeIf { areaM2(it) >= MIN_AREA_M2 }
+        OverlapResult(
+            sharePct = (100 * ov / myArea).roundToInt().coerceIn(1, 100), overlapM2 = ov,
+            sources = cands.map { srcLabel[it.ex.src] ?: it.ex.src }.distinct().joinToString(", "),
+            snapRing = best.ex.ring, snapSrc = best.ex.src, trimmed = trimmed)
+    }.getOrNull()
 }

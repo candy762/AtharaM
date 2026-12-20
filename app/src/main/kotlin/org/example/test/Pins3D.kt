@@ -212,6 +212,9 @@ object Detail {
 
     // ---------------------------------------------------------------- refresh loop
     /** Cheap to call often: runs at most one refresh at a time and re-runs once if asked again meanwhile. */
+    /** True while OSM detail tiles are being fetched (lets callers wait for the data before checking overlaps). */
+    val loading: Boolean get() = job?.isActive == true
+
     fun request(scope: CoroutineScope, map: MapLibreMap, zoom: Double) {
         latestZoom = zoom
         if (job?.isActive == true) { dirty = true; return }

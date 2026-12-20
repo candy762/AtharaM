@@ -67,6 +67,7 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.maplibre.android)
     implementation(libs.androidx.webkit)
+    implementation(libs.jts.core) // polygon overlap / trim for confirmed outlines (Footprints.kt)
     implementation(libs.onnxruntime.android) // on-device building-outline detector (Footprints.kt)
     debugImplementation(libs.androidx.ui.tooling)
 }
