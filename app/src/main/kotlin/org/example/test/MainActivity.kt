@@ -10,12 +10,14 @@ import android.os.Bundle
 import android.os.Looper
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -82,7 +84,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(this) // must run before any MapView is created
-        enableEdgeToEdge()
+        // light mode only: dark status / navigation bar icons whatever the system theme is
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AColor.TRANSPARENT, AColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AColor.TRANSPARENT, AColor.TRANSPARENT),
+        )
         setContent { TestTheme { MapScreen() } }
     }
 }
@@ -686,7 +692,15 @@ fun MapScreen() {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
 
         // ---- search bar + results
-        Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp)) {
+        // light-gray sheet framing the search bar, the filter pills and the result lists: it runs from the very top of the
+        // screen (behind the status bar) and has rounded corners at the bottom
+        val headerShape = androidx.compose.foundation.shape.RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+        Column(
+            Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .shadow(6.dp, headerShape, clip = false)
+                .background(androidx.compose.ui.graphics.Color(0xFFE8EAED), headerShape)
+                .statusBarsPadding().padding(12.dp)
+        ) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth()

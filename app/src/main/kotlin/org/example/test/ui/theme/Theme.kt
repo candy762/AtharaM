@@ -1,7 +1,6 @@
 package org.example.test.ui.theme
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -24,7 +23,7 @@ private val LightColorScheme = lightColorScheme(
 
 @Composable
 fun TestTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = false, // the app is always in light mode, whatever the system setting
     // Dynamic color is available on Android 12+.
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit,

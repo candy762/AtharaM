@@ -261,7 +261,7 @@ private fun FilterPill(text: String, selected: Boolean, modifier: Modifier = Mod
     Surface(
         modifier = modifier,
         shape = CircleShape,
-        color = if (selected) Royal else Color(0xFFEDEFF2), // light gray tint
+        color = if (selected) Royal else Color.White, // white, so the pills stand out on the gray search sheet
         contentColor = fg,
         shadowElevation = 0.dp,
     ) {
