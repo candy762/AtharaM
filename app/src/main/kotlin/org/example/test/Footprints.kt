@@ -13,8 +13,8 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
@@ -62,8 +61,9 @@ import kotlin.math.max
  */
 
 const val FP_BUILDING = "building"
+const val FP_AREA = "area"
 const val FP_INFRA = "infrastructure"
-private const val FLOOR_M = 3.2           // metres per floor when only floors are given
+const val FP_HEIGHT_M = 10.0              // every saved footprint is drawn as the same 10 m block
 private const val FP_PREFS = "map_prefs"
 
 // ---------------------------------------------------------------- model
@@ -87,14 +87,10 @@ data class Footprint(
     val id: Long,
     val name: String = "",
     val business: String = "",
-    val type: String = FP_BUILDING,
-    val floors: Int? = null,
-    val heightM: Double? = null,
+    val type: String = FP_BUILDING,     // FP_BUILDING / FP_AREA / FP_INFRA
     val ring: List<Pt> = emptyList(),
     val osmKey: String? = null,   // set when the shape started as an OSM footprint
 ) {
-    /** Extrusion height in metres: explicit height wins, otherwise floors x 3.2 m, otherwise flat (0). */
-    val extrudeM: Double get() = heightM ?: floors?.let { it * FLOOR_M } ?: 0.0
     val label: String get() = name.ifBlank { business }.ifBlank { "Footprint $id" }
 }
 
@@ -253,8 +249,8 @@ class FootprintEditor(initial: List<Footprint>) {
     }
 
     /** A new, unsaved copy of an OSM footprint, ready to be tweaked. */
-    fun editCopyOf(osmKey: String, ring: List<Pt>, name: String, floors: Int?) =
-        startEdit(Footprint(id = nextId, name = name, floors = floors, ring = ring, osmKey = osmKey), true)
+    fun editCopyOf(osmKey: String, ring: List<Pt>, name: String) =
+        startEdit(Footprint(id = nextId, name = name, ring = ring, osmKey = osmKey), true)
 
     private fun closeEditor() {
         gps.stop(); gps.clearTrack()
@@ -354,9 +350,9 @@ class FootprintEditor(initial: List<Footprint>) {
         return null
     }
 
-    fun applyDetails(name: String, business: String, type: String, floors: Int?, heightM: Double?) {
+    fun applyDetails(name: String, business: String, type: String) {
         val d = draft ?: return
-        val n = d.copy(name = name.trim(), business = business.trim(), type = type, floors = floors, heightM = heightM)
+        val n = d.copy(name = name.trim(), business = business.trim(), type = type)
         if (n != d) { draft = n; metaChanged = true }
     }
 
@@ -394,8 +390,6 @@ object FpStore {
                 name = o.optString("name"),
                 business = o.optString("business"),
                 type = o.optString("type", FP_BUILDING),
-                floors = if (o.has("floors")) o.getInt("floors") else null,
-                heightM = if (o.has("heightM")) o.getDouble("heightM") else null,
                 ring = (0 until r.length()).map { j ->
                     val a = r.getJSONArray(j)
                     fun num(i: Int): Double? = if (a.length() > i && !a.isNull(i)) a.getDouble(i) else null
@@ -419,8 +413,6 @@ object FpStore {
                         a.put(e)
                     }
                 })
-            f.floors?.let { o.put("floors", it) }
-            f.heightM?.let { o.put("heightM", it) }
             f.osmKey?.let { o.put("osmKey", it) }
             arr.put(o)
         }
@@ -442,11 +434,9 @@ object FpLayers {
     const val MID = "fp-mid"
     const val CENTER = "fp-center"
 
-    private const val BUILDING_COLOR = "#0ca678"
-    private const val INFRA_COLOR = "#7048e8"
+    private val GRAY = AColor.parseColor("#868e96")   // every saved footprint, whatever its type: solid gray, no outline
     private val EDIT_COLOR = AColor.parseColor("#ff6d00")
 
-    private fun colorOf(type: String) = if (type == FP_INFRA) INFRA_COLOR else BUILDING_COLOR
     private fun kind(k: String) = Expression.eq(Expression.get("k"), Expression.literal(k))
 
     fun addLayers(style: Style) {
@@ -460,16 +450,12 @@ object FpLayers {
             if (style.getLayer(l.id) != null) return
             if (below != null) style.addLayerBelow(l, below) else style.addLayer(l)
         }
-        val tint = Expression.toColor(Expression.get("color"))
 
-        // saved polygons: flat fill under the basemap buildings, 3D block + outline on top
-        put(FillLayer(FILL, SAVED).withProperties(fillColor(tint), fillOpacity(0.35f)), belowBuildings)
+        // saved polygons: solid gray, no outline. A flat fill under the basemap buildings + a fixed-height block on top.
+        put(FillLayer(FILL, SAVED).withProperties(fillColor(GRAY), fillOpacity(1f)), belowBuildings)
         put(FillExtrusionLayer(EXTRUSION, SAVED).withProperties(
-            fillExtrusionColor(tint), fillExtrusionHeight(Expression.get("h")),
-            fillExtrusionBase(0f), fillExtrusionOpacity(0.85f),
-        ).also { it.setFilter(Expression.gt(Expression.get("h"), Expression.literal(0))) })
-        put(LineLayer("fp-line", SAVED).withProperties(
-            lineColor(tint), lineWidth(3f), lineJoin(Property.LINE_JOIN_ROUND)))
+            fillExtrusionColor(GRAY), fillExtrusionHeight(FP_HEIGHT_M.toFloat()),
+            fillExtrusionBase(0f), fillExtrusionOpacity(1f)))
 
         // the path walked in walk mode (guide only)
         put(LineLayer("fp-track", TRACK).withProperties(
@@ -516,9 +502,7 @@ object FpLayers {
             .map { f ->
                 Feature.fromGeometry(Polygon.fromLngLats(listOf(closed(f.ring)))).also {
                     it.addNumberProperty("id", f.id)
-                    it.addStringProperty("color", colorOf(f.type))
-                    // +0.2 m so a copy of an OSM building doesn't z-fight with the basemap's own block
-                    it.addNumberProperty("h", if (f.extrudeM > 0) f.extrudeM + 0.2 else 0.0)
+                    it.addStringProperty("type", f.type)
                 }
             }
         style.getSourceAs<GeoJsonSource>(SAVED)?.setGeoJson(FeatureCollection.fromFeatures(feats))
@@ -676,7 +660,7 @@ object FpTap {
     fun openSavedAt(ctx: Context, m: MapLibreMap, ed: FootprintEditor, ll: LatLng): Boolean {
         if (m.style?.getLayer(FpLayers.FILL) == null) return false
         val pt = m.projection.toScreenLocation(ll)
-        val f = m.queryRenderedFeatures(pt, FpLayers.EXTRUSION, "fp-line", FpLayers.FILL).firstOrNull() ?: return false
+        val f = m.queryRenderedFeatures(pt, FpLayers.EXTRUSION, FpLayers.FILL).firstOrNull() ?: return false
         val id = f.getNumberProperty("id")?.toLong() ?: return false
         if (!ed.editSaved(id)) return false
         toast(ctx, "Editing ${ed.draft?.label}")
@@ -700,7 +684,6 @@ object FpTap {
             osmKey = key,
             ring = pts.map { Pt(it.latitude(), it.longitude()) },
             name = hit.getStringProperty("name").orEmpty(),
-            floors = hit.getStringProperty("levels")?.toIntOrNull(),
         )
         toast(ctx, "OSM building copied - adjust it, then Save")
         return true
@@ -810,9 +793,6 @@ fun FootprintDialogs(ed: FootprintEditor) {
         var name by remember(d.id, ed.detailsOpen) { mutableStateOf(d.name) }
         var business by remember(d.id, ed.detailsOpen) { mutableStateOf(d.business) }
         var type by remember(d.id, ed.detailsOpen) { mutableStateOf(d.type) }
-        var floors by remember(d.id, ed.detailsOpen) { mutableStateOf(d.floors?.toString().orEmpty()) }
-        var height by remember(d.id, ed.detailsOpen) { mutableStateOf(d.heightM?.let { "%.1f".format(java.util.Locale.US, it) }.orEmpty()) }
-
         AlertDialog(
             onDismissRequest = { ed.detailsOpen = false; ed.saveAfterDetails = false },
             title = { Text("Footprint details") },
@@ -820,34 +800,16 @@ fun FootprintDialogs(ed: FootprintEditor) {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(business, { business = it }, label = { Text("Business name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(type == FP_BUILDING, { type = FP_BUILDING }, label = { Text("Building") })
+                        FilterChip(type == FP_AREA, { type = FP_AREA }, label = { Text("Area") })
                         FilterChip(type == FP_INFRA, { type = FP_INFRA }, label = { Text("Infrastructure") })
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            floors, { floors = it.filter(Char::isDigit).take(3) }, label = { Text("Floors") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            height, { height = it.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(6) },
-                            label = { Text("Height (m)") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Text(
-                        "Shown as a 3D block. A height wins over floors (floors × 3.2 m). Leave both empty for a flat footprint.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             },
             confirmButton = {
                 TextButton({
-                    ed.applyDetails(
-                        name, business, type,
-                        floors.toIntOrNull()?.takeIf { it > 0 },
-                        height.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 },
-                    )
+                    ed.applyDetails(name, business, type)
                     val save = ed.saveAfterDetails
                     ed.detailsOpen = false; ed.saveAfterDetails = false
                     if (save) {

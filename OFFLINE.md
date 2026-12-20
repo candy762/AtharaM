@@ -51,8 +51,8 @@ Pins you dropped also show "Remove this pin". Height: `PlaceSheetSpec.heightDp`.
 The pin button under the my-location button opens the footprint tool: tap points, **Done** closes the shape, then drag
 points, tap a midpoint (○) to add one, select a point and **Remove point**, drag the black dot to move the whole polygon,
 Undo/Redo. Tapping an OSM building outline (zoom 16+) copies it into the editor; tapping a saved polygon re-opens it.
-Each polygon stores name, business name, type (building / infrastructure), floors and height (height wins; floors x 3.2 m)
-and is extruded in 3D when it has a height. Polygons are saved locally (SharedPreferences key `footprints`, JSON).
+Each polygon stores name, business name and type (building / area / infrastructure)
+and is drawn as a solid gray 10 m block (same height for all, no outline). Polygons are saved locally (SharedPreferences key `footprints`, JSON).
 
 ### Walk mode (GPS corners)
 In the footprint tool, **Walk mode** starts GPS: walk to each corner and tap **Mark corner**. Each corner stores latitude,
