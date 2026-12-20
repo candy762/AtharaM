@@ -53,8 +53,7 @@ Put your own `{z}/{x}/{y}` template on one line in `offline/imagery.txt` next to
 
 ## Reviewing and editing outlines (on this phone only)
 - Every auto-detected outline starts as a **draft**: dashed amber on the map, "Unreviewed" on the pin card.
-- **Looks right** confirms it ("Confirmed by owner"). A confirmed outline with its own geometry is drawn like the basemap's
-  buildings: solid light gray, flat and extruded (6 m by default: `Footprints.DEFAULT_HEIGHT_M`). Before confirming, the app cross-checks and shows warnings
+- **Looks right** confirms it (solid teal, "Confirmed by owner"). Before confirming, the app cross-checks and shows warnings
   (it never blocks): the outline's own shape (too small / too large / crosses itself), pin outside the outline, another pin
   within 10 m (duplicate?), phone GPS more than 100 m away (needs a recent fix), and the optional **address** typed in the editor
   (geocoded with Android's Geocoder; skipped silently when offline or unavailable; flagged when > 250 m away).
@@ -63,13 +62,12 @@ Put your own `{z}/{x}/{y}` template on one line in `offline/imagery.txt` next to
 - Dragging a pin off its building drops the outline (and detects the new building); dragging within it keeps it.
 - "Confirmed by owner" is a local label: there are no accounts, no server and no review queue yet, so nothing proves who confirmed it.
 
-## No overlap with existing buildings
-Before an outline is confirmed it is compared (JTS, in metres) with: the OSM overlay, the suggested (Overture) buildings, the
-basemap's flat building layers, and other pins' confirmed outlines. Slivers where neighbours touch are ignored (< 4 m² or < 3 %).
-If it overlaps, the app asks each time:
-- **Use the existing shape**: the pin takes that building's outline; nothing new is drawn (the map already shows it).
-- **Trim mine**: the outline minus all existing buildings (largest remaining piece, if it is at least 12 m²).
-- **Keep editing / Edit outline**: back to the editor.
-The check reads what is drawn on screen, so it first zooms to the building (zoom 18.5) when needed and waits for the OSM tiles.
-If the OSM data hasn't loaded in time (slow network) an overlap with an OSM-only building can be missed.
-Two pins in one building are fine: pick "Use the existing shape" on the second pin and they share one outline.
+## Fitting to existing buildings on save (`FootprintFit.kt`)
+When an outline is confirmed (**Looks right** or **Save outline**) it is fitted to the map's existing buildings (OSM detail, Overture
+suggested, basemap; other pins' outlines are ignored), using the polygons currently drawn on screen:
+- **50% or more of the outline lies on one existing building** -> it becomes that building's exact shape and is stored with status
+  `matched`. It is not drawn separately (no green), so it looks like every other building. Card: "Confirmed, same as the map's building".
+- **It only partly overlaps existing buildings** -> the overlapping parts are cut off (JTS difference). The remaining piece (the one under
+  the pin, else the largest) is kept as a normal green confirmed outline. Holes cannot be stored, so only the outer ring is kept.
+- **No overlap** -> kept as drawn.
+The outline must be on screen to be checked; if it isn't, the warning dialog says so (it never blocks). Tune `SNAP_SHARE` in `FootprintFit.kt`.
