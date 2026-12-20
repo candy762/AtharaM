@@ -224,11 +224,17 @@ object CaptureEdges {
 
     /** Canny: 3x3 Gaussian, Sobel, non-maximum suppression, hysteresis. Thresholds adapt to the frame. */
     fun canny(g: IntArray, w: Int, h: Int): BooleanArray {
-        val b = g.copyOf()
-        for (y in 1 until h - 1) for (x in 1 until w - 1) {
-            val i = y * w + x
-            b[i] = (g[i - w - 1] + 2 * g[i - w] + g[i - w + 1] + 2 * g[i - 1] + 4 * g[i] + 2 * g[i + 1] +
-                    g[i + w - 1] + 2 * g[i + w] + g[i + w + 1]) shr 4
+        // two 3x3 Gaussian passes (~5x5): sensor grain and fine texture (leaves, pavement) disappear before Sobel
+        var b = g.copyOf()
+        repeat(2) {
+            val src = b
+            val dst = src.copyOf()
+            for (y in 1 until h - 1) for (x in 1 until w - 1) {
+                val i = y * w + x
+                dst[i] = (src[i - w - 1] + 2 * src[i - w] + src[i - w + 1] + 2 * src[i - 1] + 4 * src[i] + 2 * src[i + 1] +
+                        src[i + w - 1] + 2 * src[i + w] + src[i + w + 1]) shr 4
+            }
+            b = dst
         }
         val mag = IntArray(w * h)
         val dir = ByteArray(w * h)
@@ -247,12 +253,13 @@ object CaptureEdges {
             }.toByte()
             hist[min(mag[i], 2047)]++
         }
-        // high threshold: the top ~7% of gradient values, but never in the noise floor
+        // high threshold: the top ~4% of gradient values, but never in the noise floor. The floor matters most:
+        // on a flat scene (sky, plain wall) a purely relative threshold would turn pure noise into "edges".
         val total = (w - 2) * (h - 2)
         var acc = 0; var hi = 2047
-        while (hi > 0 && acc < total * 0.07) { acc += hist[hi]; hi-- }
-        val high = max(hi, 60)
-        val low = high * 2 / 5
+        while (hi > 0 && acc < total * 0.04) { acc += hist[hi]; hi-- }
+        val high = max(hi, NOISE_FLOOR)
+        val low = high / 2
         // non-maximum suppression
         val nms = IntArray(w * h)
         for (y in 1 until h - 1) for (x in 1 until w - 1) {
@@ -281,6 +288,28 @@ object CaptureEdges {
                 }
             }
         }
+        // drop tiny edge fragments: they are grain, leaves and texture, not building lines
+        val seen = BooleanArray(w * h)
+        val comp = IntArray(w * h)
+        for (i in out.indices) if (out[i] && !seen[i]) {
+            var n = 0
+            seen[i] = true; stack[sp++] = i
+            while (sp > 0) {
+                val c = stack[--sp]
+                comp[n++] = c
+                val cy = c / w; val cx = c % w
+                for (dy in -1..1) for (dx in -1..1) {
+                    val ny = cy + dy; val nx = cx + dx
+                    if (ny < 0 || ny >= h || nx < 0 || nx >= w) continue
+                    val ni = ny * w + nx
+                    if (out[ni] && !seen[ni]) { seen[ni] = true; stack[sp++] = ni }
+                }
+            }
+            if (n < MIN_COMPONENT) for (k in 0 until n) out[comp[k]] = false
+        }
         return out
     }
+
+    private const val NOISE_FLOOR = 110     // Sobel |gx|+|gy| ~ a 28-level brightness step
+    private const val MIN_COMPONENT = 12    // pixels in a 160 px wide frame
 }

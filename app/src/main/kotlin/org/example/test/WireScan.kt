@@ -36,6 +36,13 @@ object WireScan {
     private const val MIN_RANGE = 1.5       // closer than this is not trusted
     private const val MAX_SEG_M = 30.0
     private const val PER_FRAME = 600
+    private const val MIN_CHAIN = 10            // edge pixels in a traced chain (shorter = noise)
+    private const val MIN_SEG_PX = 8.0          // shortest straight piece worth lifting to 3D
+    private const val MIN_SEG_M = 1.2           // shortest world segment kept
+    private const val CONFIRM_CELL = 1.0        // metres: a line must reappear in the same cell ...
+    private const val CONFIRM_HITS = 3          // ... in this many frames before it is drawn
+    private const val PENDING_CAP = 4000
+    private const val COS_MAX_TURN = 0.99863f   // cos(3 deg): frames taken while turning faster are skipped
     private const val NEAR = 0.1
     private const val GRID_STEP = 2.0
     private const val GRID_HALF = 30.0
@@ -45,6 +52,8 @@ object WireScan {
     private val keys = LongArray(CAP)
     private val index = HashMap<Long, Int>()
     private var head = 0
+    private val pending = HashMap<Long, FloatArray>()   // candidate segments (6 coords + hit count)
+    private var lastPose: FloatArray? = null
     private var originLat = Double.NaN
     private var originLon = Double.NaN
 
@@ -56,7 +65,7 @@ object WireScan {
 
     fun clear() {
         synchronized(lock) {
-            index.clear(); head = 0; count = 0; originLat = Double.NaN; originLon = Double.NaN
+            index.clear(); pending.clear(); lastPose = null; head = 0; count = 0; originLat = Double.NaN; originLon = Double.NaN
         }
         AutoFootprint.clearAll()
     }
@@ -78,6 +87,15 @@ object WireScan {
     fun ingest(img: ImageProxy, R: FloatArray, lat: Double, lon: Double, camH: Double, tanH: Double, tanV: Double,
                gpsAccM: Double, headingErrDeg: Double) {
         if (paused) return
+        // Skip frames taken while the phone turns quickly: motion blur and sensor lag smear edges into noise.
+        val pose = floatArrayOf(-R[2], -R[5], -R[8], R[0], R[3], R[6])      // forward + right axes in the world
+        val prev = lastPose
+        lastPose = pose
+        if (prev != null) {
+            val cf = (pose[0] * prev[0] + pose[1] * prev[1] + pose[2] * prev[2]).coerceIn(-1f, 1f)
+            val cr = (pose[3] * prev[3] + pose[4] * prev[4] + pose[5] * prev[5]).coerceIn(-1f, 1f)
+            if (min(cf, cr) < COS_MAX_TURN) return
+        }
         val frame = CaptureEdges.gray(img, IN_W)
         val pw = frame.w; val ph = frame.h
         val edge = CaptureEdges.canny(frame.g, pw, ph)
@@ -177,27 +195,52 @@ object WireScan {
                 vis[nxt] = true; cx = nxt % pw; cy = nxt / pw
                 xs[n] = cx; ys[n] = cy; n++
             }
-            if (n < 5) continue
-            val v = simplify(xs, ys, n, 1.5)
+            if (n < MIN_CHAIN) continue
+            val v = simplify(xs, ys, n, 2.0)
             for (i in 0 until v.size - 1) {
                 val a = v[i]; val b = v[i + 1]
-                if (hypot((xs[b] - xs[a]).toDouble(), (ys[b] - ys[a]).toDouble()) < 3.0) continue
+                if (hypot((xs[b] - xs[a]).toDouble(), (ys[b] - ys[a]).toDouble()) < MIN_SEG_PX) continue
                 val pa = lift(xs[a], ys[a]) ?: continue
                 val pb = lift(xs[b], ys[b]) ?: continue
                 val ra = hypot(pa[0], pa[1]); val rb = hypot(pb[0], pb[1])
                 if (abs(ra - rb) > 0.35 * max(ra, rb)) continue          // depth jump: an occluding edge, not a surface
                 if (hypot(hypot(pb[0] - pa[0], pb[1] - pa[1]), pb[2] - pa[2]) > MAX_SEG_M) continue
-                out.add(floatArrayOf(
-                    (pe + pa[0]).toFloat(), (pn + pa[1]).toFloat(), (camH + pa[2]).toFloat(),
-                    (pe + pb[0]).toFloat(), (pn + pb[1]).toFloat(), (camH + pb[2]).toFloat(),
-                ))
+                val seg = snapSegment(
+                    pe + pa[0], pn + pa[1], camH + pa[2],
+                    pe + pb[0], pn + pb[1], camH + pb[2],
+                ) ?: continue
+                out.add(seg)
             }
         }
         if (out.isEmpty()) return
         synchronized(lock) { for (s in out) add(s) }
     }
 
-    private fun add(s: FloatArray) {
+    /**
+     * Architecture is made of vertical and horizontal lines. A segment is kept only if it is (nearly) vertical or
+     * (nearly) horizontal in the world, long enough, and above ground; it is then snapped exactly vertical/horizontal.
+     * Diagonal junk from foliage, shadows and texture is dropped here.
+     */
+    private fun snapSegment(ae: Double, an: Double, az: Double, be: Double, bn: Double, bz: Double): FloatArray? {
+        val dz = bz - az
+        val len = hypot(hypot(be - ae, bn - an), dz)
+        if (len < MIN_SEG_M) return null
+        return when {
+            abs(dz) > 0.9 * len -> {                         // vertical: both ends share one ground point
+                if (max(az, bz) < 0.3 || min(az, bz) > 150.0) return null
+                val e = (ae + be) / 2; val n = (an + bn) / 2
+                floatArrayOf(e.toFloat(), n.toFloat(), az.toFloat(), e.toFloat(), n.toFloat(), bz.toFloat())
+            }
+            abs(dz) < 0.12 * len -> {                        // horizontal: one height
+                val z = (az + bz) / 2
+                if (z < -0.3 || z > 150.0) return null
+                floatArrayOf(ae.toFloat(), an.toFloat(), z.toFloat(), be.toFloat(), bn.toFloat(), z.toFloat())
+            }
+            else -> null
+        }
+    }
+
+    private fun keyOf(s: FloatArray, cell: Double): Long {
         val mx = (s[0] + s[3]) / 2.0; val my = (s[1] + s[4]) / 2.0; val mz = (s[2] + s[5]) / 2.0
         val de = (s[3] - s[0]).toDouble(); val dn = (s[4] - s[1]).toDouble(); val dz = (s[5] - s[2]).toDouble()
         val len = hypot(hypot(de, dn), dz)
@@ -205,8 +248,34 @@ object WireScan {
             var a = atan2(dn, de); if (a < 0) a += PI
             min(3L, (a / (PI / 4)).toLong())
         }
-        val key = (floor(mx / CELL).toLong() * 73856093L) xor (floor(my / CELL).toLong() * 19349663L) xor
-            (floor(mz / CELL).toLong() * 83492791L) xor (ori * 2654435761L)
+        return (floor(mx / cell).toLong() * 73856093L) xor (floor(my / cell).toLong() * 19349663L) xor
+            (floor(mz / cell).toLong() * 83492791L) xor (ori * 2654435761L)
+    }
+
+    /** A new segment is only a candidate; it is drawn after it was seen again in [CONFIRM_HITS] frames. */
+    private fun add(s: FloatArray) {
+        if (index.containsKey(keyOf(s, CELL))) return
+        val pk = keyOf(s, CONFIRM_CELL)
+        val p = pending[pk]
+        if (p == null) {
+            if (pending.size >= PENDING_CAP) pending.clear()
+            pending[pk] = floatArrayOf(s[0], s[1], s[2], s[3], s[4], s[5], 1f)
+            return
+        }
+        // same line seen again: average it in (flip the ends if they came in the other order)
+        val d = (p[3] - p[0]) * (s[3] - s[0]) + (p[4] - p[1]) * (s[4] - s[1]) + (p[5] - p[2]) * (s[5] - s[2])
+        val t = if (d < 0) floatArrayOf(s[3], s[4], s[5], s[0], s[1], s[2]) else s
+        val n = p[6]
+        for (i in 0 until 6) p[i] = (p[i] * n + t[i]) / (n + 1f)
+        p[6] = n + 1f
+        if (p[6] >= CONFIRM_HITS) {
+            pending.remove(pk)
+            commit(p.copyOf(6))
+        }
+    }
+
+    private fun commit(s: FloatArray) {
+        val key = keyOf(s, CELL)
         if (index.containsKey(key)) return
         val slot = head
         if (count == CAP) index.remove(keys[slot]) else count++
@@ -287,9 +356,9 @@ object WireScan {
         }
         lines(grid, 0.14f, 1f)
         lines(gridMajor, 0.30f, 1.5f)
-        lines(far, 0.35f, 1.5f)
-        lines(mid, 0.65f, 2f)
-        lines(near, 1f, 2.5f)
+        lines(far, 0.35f, 1f)
+        lines(mid, 0.65f, 1.5f)
+        lines(near, 1f, 2f)
     }
 
     /**

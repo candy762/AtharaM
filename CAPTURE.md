@@ -34,6 +34,15 @@ reset whenever the screen opens or closes. Depth is inferred (no LiDAR/ARCore De
 sloped or curved surfaces, and the cloud shifts with GPS error if you walk.
 The detected buildings are drawn on top as orange boxes (grey if partial).
 
+### Noise control (clean architectural look)
+- Frames taken while the phone turns faster than ~3 degrees per frame are skipped (motion blur, sensor lag).
+- Canny: two blur passes, high threshold = top 4% of gradients but never below a fixed floor (110), low = high/2,
+  and edge fragments under 12 pixels are removed.
+- Only chains of 10+ pixels and straight pieces of 8+ pixels are lifted to 3D; world segments under 1.2 m are dropped.
+- Segments must be vertical or horizontal in the world; they are snapped exactly vertical/horizontal. Diagonals are dropped.
+- A segment is only drawn after it reappeared in the same 1 m cell in 3 frames (positions are averaged).
+- Tuning knobs: `NOISE_FLOOR`, `MIN_COMPONENT` (CaptureGeo.kt); `CONFIRM_HITS`, `MIN_SEG_M`, `COS_MAX_TURN` (WireScan.kt).
+
 ## Privacy
 Camera frames are processed in memory only (and are no longer even displayed). Stored/exported data is just the polygon + attributes
 (`CaptureStore.toGeoJson`: id, name, kind, accuracy, height, source="camera").
