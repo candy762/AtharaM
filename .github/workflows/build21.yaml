@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       footprint_bbox:
-        description: 'Area for suggested buildings: west,south,east,north (default: Metro Manila)'
+        description: 'Area for suggested buildings: west,south,east,north (default: Western Visayas)'
         required: false
         default: ''
 
@@ -18,7 +18,7 @@ concurrency:
 
 env:
   # Area baked into the APK as "suggested buildings" (Overture footprints that OpenStreetMap lacks)
-  FOOTPRINT_BBOX: ${{ inputs.footprint_bbox || '120.90,14.35,121.20,14.80' }}
+  FOOTPRINT_BBOX: ${{ inputs.footprint_bbox || '121.45,9.00,123.70,12.05' }}
   TIPPECANOE_VERSION: '2.72.0'
 
 jobs:

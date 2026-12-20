@@ -31,8 +31,23 @@ object Suggested {
     private const val LINE = "suggested-line"
     private const val MIN_ZOOM = 15f
 
+    /** Area the shipped tiles cover [west, south, east, north], from missing-buildings.meta.json; null = unknown. */
+    @Volatile private var coverage: DoubleArray? = null
+
+    /** True when ([lat],[lon]) lies inside the shipped tiles' area. Unknown coverage counts as not covered. */
+    fun covers(lat: Double, lon: Double): Boolean =
+        coverage?.let { lon >= it[0] && lat >= it[1] && lon <= it[2] && lat <= it[3] } ?: false
+
+    private fun readCoverage(ctx: Context) {
+        coverage = try {
+            val j = org.json.JSONObject(ctx.assets.open("map/data/missing-buildings.meta.json").bufferedReader().use { it.readText() })
+            j.getJSONArray("bbox").let { a -> DoubleArray(4) { a.getDouble(it) } }
+        } catch (e: Exception) { null }
+    }
+
     /** Call off the main thread. Returns the extracted file, or null when the APK ships no data. */
     fun prepare(ctx: Context): File? {
+        readCoverage(ctx)
         val size = try { ctx.assets.openFd(ASSET).use { it.length } } catch (e: IOException) { return null }
         val dir = File(ctx.filesDir, "suggested").apply { mkdirs() }
         val dest = File(dir, "missing-buildings.pmtiles")

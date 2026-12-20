@@ -27,7 +27,7 @@ S3_ROOT = "s3://overturemaps-us-west-2/release"
 STAC_CATALOG = "https://stac.overturemaps.org/catalog.json"
 RELEASE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(\.\d+)?(-alpha\.\d+|-beta\.\d+)?$")
 LAYER = "missing_buildings"
-DEFAULT_BBOX = "120.90,14.35,121.20,14.80"  # Metro Manila: west,south,east,north
+DEFAULT_BBOX = "121.45,9.00,123.70,12.05"  # Western Visayas (Panay, Guimaras, Negros Occidental): west,south,east,north
 
 
 def log(msg):
@@ -86,7 +86,8 @@ def build_sql(release, geom_expr):
                sources[1].confidence             AS conf,
                height, num_floors,
                {geom_expr}                       AS gj,
-               len(sources)                      AS nsrc
+               len(sources)                      AS nsrc,
+               list_distinct(list_transform(sources, x -> x.dataset)) AS ds
         FROM read_parquet('{path}', hive_partitioning = 1)
         WHERE bbox.xmin <= ? AND bbox.xmax >= ? AND bbox.ymin <= ? AND bbox.ymax >= ?
           AND NOT list_contains(list_transform(sources, x -> x.dataset), 'OpenStreetMap')
@@ -102,12 +103,22 @@ def confidence_score(conf, nsrc):
     return round(min(1.0, base + 0.15 * max(0, (nsrc or 1) - 1)), 2)
 
 
+def dataset_codes(ds):
+    """All datasets listing a building as one short string: G Google, M Microsoft, E Esri, X any other (OSM never appears here)."""
+    out = set()
+    for d in ds or []:
+        low = (d or "").lower()
+        out.add("G" if "google" in low else "M" if "microsoft" in low else "E" if "esri" in low else "X")
+    return "".join(sorted(out))
+
+
 def feature_lines(rows):
     """Overture rows -> newline-delimited GeoJSON features (kept tiny: this ships in the APK)."""
-    for id_, src, conf, height, floors, gj, nsrc in rows:
+    for id_, src, conf, height, floors, gj, nsrc, ds in rows:
         if not gj:
             continue
-        props = {"id": id_, "src": src, "n": int(nsrc or 1), "score": confidence_score(conf, nsrc)}
+        props = {"id": id_, "src": src, "n": int(nsrc or 1), "score": confidence_score(conf, nsrc),
+                 "srcs": dataset_codes(ds)}
         if conf is not None:
             props["conf"] = round(float(conf), 2)
         if height is not None:

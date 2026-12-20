@@ -100,6 +100,7 @@ data class Pin(
     val phone: String = "", val notes: String = "", val building: String = "",
     val outlineSrc: String = "", // where the outline came from: "ai" (imagery detector) | "osm" | "overture" | "basemap"
     val outline: String = "", // building outline, "lon,lat;lon,lat;..." (auto-detected from imagery, see Footprints.kt)
+    val outlineSeen: String = "",   // cross-check of the saved outline against map sources: "OGM" letters, "-" none, "*" = Google/Microsoft data not loaded here, "" not checked (see FootprintFit)
     val outlineStatus: String = "", // "draft" (not reviewed; also what "" means when there is an outline) | "confirmed" (owner said it looks right) | "matched" (saved, and identical to an existing map building, so not drawn separately)
     val address: String = "",       // optional street address, only used to sanity-check the outline's position
 )
@@ -325,7 +326,7 @@ private class OutlineEdit(val pinId: Long, val ring: MutableList<DoubleArray>) {
 }
 
 /** Warnings found before confirming an outline; the person can still confirm. */
-private class PendingConfirm(val pinId: Long, val ring: List<DoubleArray>?, val src: String?, val msgs: List<String>, val fromEditor: Boolean, val status: String = "confirmed")
+private class PendingConfirm(val pinId: Long, val ring: List<DoubleArray>?, val src: String?, val msgs: List<String>, val fromEditor: Boolean, val status: String = "confirmed", val seen: String = "")
 
 private const val KEY_PINS = "saved_pins"
 
@@ -335,7 +336,7 @@ private fun savePins(ctx: Context, pins: List<Pin>) {
         arr.put(JSONObject().put("id", it.id).put("title", it.title).put("lat", it.lat).put("lon", it.lon)
             .put("category", it.category).put("opens", it.opens).put("closes", it.closes)
             .put("phone", it.phone).put("notes", it.notes).put("building", it.building).put("outline", it.outline).put("outlineSrc", it.outlineSrc)
-            .put("outlineStatus", it.outlineStatus).put("address", it.address))
+            .put("outlineStatus", it.outlineStatus).put("outlineSeen", it.outlineSeen).put("address", it.address))
     }
     ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).edit().putString(KEY_PINS, arr.toString()).apply()
 }
@@ -348,7 +349,7 @@ private fun loadPins(ctx: Context): List<Pin> = runCatching {
             category = o.optString("category"), opens = o.optString("opens"), closes = o.optString("closes"),
             phone = o.optString("phone"), notes = o.optString("notes"), building = o.optString("building"),
             outlineSrc = o.optString("outlineSrc"), outline = o.optString("outline"),
-            outlineStatus = o.optString("outlineStatus"), address = o.optString("address"))
+            outlineStatus = o.optString("outlineStatus"), outlineSeen = o.optString("outlineSeen"), address = o.optString("address"))
     }
 }.getOrDefault(emptyList())
 
@@ -467,7 +468,7 @@ fun MapScreen() {
         fun store(ring: List<DoubleArray>, src: String) {
             val i = pins.indexOfFirst { it.id == id }
             if (i < 0 || pins[i].lat != p.lat || pins[i].lon != p.lon) return // removed or moved meanwhile: result is stale
-            pins[i] = pins[i].copy(outline = Footprints.encode(ring), outlineSrc = src, outlineStatus = "draft")
+            pins[i] = pins[i].copy(outline = Footprints.encode(ring), outlineSrc = src, outlineStatus = "draft", outlineSeen = "")
             if (selected?.id == id) selected = pins[i]
         }
         // read the map's own buildings now (needs the main thread and the pin on screen)
@@ -623,7 +624,7 @@ fun MapScreen() {
                             val p = pins[i]
                             var moved = p.copy(building = Suggested.buildingAt(m, LatLng(p.lat, p.lon))) // may sit on another building now
                             val offBuilding = moved.outline.isEmpty() || !Footprints.contains(moved.outline, moved.lat, moved.lon)
-                            if (offBuilding) moved = moved.copy(outline = "", outlineSrc = "", outlineStatus = "") // left its building: drop the old outline
+                            if (offBuilding) moved = moved.copy(outline = "", outlineSrc = "", outlineStatus = "", outlineSeen = "") // left its building: drop the old outline
                             pins[i] = moved; selected = moved // card reopens with the new coordinates
                             if (offBuilding) detectOutline(moved.id, quiet = true) // ...and outline the new one
                         }
@@ -778,12 +779,12 @@ fun MapScreen() {
     fun gpsFix(): Location? = map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation
 
     /** Marks the outline confirmed by the owner; [ring] (if given) replaces the stored outline first (a hand edit). */
-    fun applyConfirm(pinId: Long, ring: List<DoubleArray>?, src: String?, status: String = "confirmed") {
+    fun applyConfirm(pinId: Long, ring: List<DoubleArray>?, src: String?, status: String = "confirmed", seen: String = "") {
         val i = pins.indexOfFirst { it.id == pinId }
         if (i < 0) return
         var p = pins[i]
         if (ring != null) p = p.copy(outline = Footprints.encode(ring), outlineSrc = src ?: p.outlineSrc)
-        p = p.copy(outlineStatus = status)
+        p = p.copy(outlineStatus = status, outlineSeen = seen)
         pins[i] = p
         if (selected?.id == pinId) selected = p
     }
@@ -809,10 +810,10 @@ fun MapScreen() {
         val status = if (fit.kind == FootprintFit.Kind.SNAPPED) "matched" else "confirmed"
         checking = true
         scope.launch {
-            val msgs = Footprints.check(context, p, r, pins.toList(), gpsFix()) + listOfNotNull(fit.note)
+            val msgs = Footprints.check(context, p, r, pins.toList(), gpsFix()) + fit.notes
             checking = false
-            if (msgs.isEmpty()) { applyConfirm(pinId, finalRing, finalSrc, status); if (fromEditor) endEdit() }
-            else pendingConfirm = PendingConfirm(pinId, finalRing, finalSrc, msgs, fromEditor, status)
+            if (msgs.isEmpty()) { applyConfirm(pinId, finalRing, finalSrc, status, fit.seen); if (fromEditor) endEdit() }
+            else pendingConfirm = PendingConfirm(pinId, finalRing, finalSrc, msgs, fromEditor, status, fit.seen)
         }
     }
 
@@ -1126,6 +1127,9 @@ fun MapScreen() {
                         (when (status) { "confirmed" -> " · Confirmed by owner"; "matched" -> " · Confirmed, same as the map's building"; else -> " · Unreviewed (dashed)" }),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (status == "confirmed" || status == "matched") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)
+                    if (status == "confirmed" || status == "matched") FootprintFit.seenLabel(pin.outlineSeen).let {
+                        if (it.isNotEmpty()) Text(it, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("Long-press the pin, then drag to move it", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
@@ -1135,7 +1139,7 @@ fun MapScreen() {
                         } else {
                             Spacer(Modifier.weight(1f))
                             if (pin.outline.isNotEmpty()) TextButton({
-                                pins.indexOfFirst { it.id == pin.id }.let { i -> if (i >= 0) { pins[i] = pins[i].copy(outline = "", outlineSrc = ""); selected = pins[i] } }
+                                pins.indexOfFirst { it.id == pin.id }.let { i -> if (i >= 0) { pins[i] = pins[i].copy(outline = "", outlineSrc = "", outlineSeen = ""); selected = pins[i] } }
                             }) { Text("Clear outline") }
                             TextButton({ detectOutline(pin.id) }) { Text(if (pin.outline.isEmpty()) "Detect outline" else "Re-detect") }
                             if (pin.outline.isEmpty()) TextButton({ startEdit(pin) }) { Text("Trace outline") }
@@ -1201,7 +1205,7 @@ fun MapScreen() {
                 confirmButton = {
                     TextButton({
                         pendingConfirm = null
-                        applyConfirm(pc.pinId, pc.ring, pc.src, pc.status)
+                        applyConfirm(pc.pinId, pc.ring, pc.src, pc.status, pc.seen)
                         if (pc.fromEditor) endEdit()
                     }) { Text("Confirm anyway") }
                 },
