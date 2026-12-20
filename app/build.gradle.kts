@@ -35,13 +35,6 @@ android {
         compose = true
     }
 
-    // Suggested-buildings tiles (assets/map/data/*.pmtiles) are read with HTTP Range requests,
-    // which needs the asset stored uncompressed in the APK.
-    androidResources {
-        noCompress += "pmtiles"
-        noCompress += "onnx" // bundled models (assets/models): stored as-is, so the APK size = the model size
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
@@ -64,11 +57,12 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
-    implementation(libs.androidx.material.icons.extended)
     implementation(libs.maplibre.android)
     implementation(libs.androidx.webkit)
-    implementation(libs.jts.core) // polygon overlap / cut-out when an outline is saved (FootprintFit.kt)
-    implementation(libs.onnxruntime.android) // on-device building-outline detector (Footprints.kt)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     debugImplementation(libs.androidx.ui.tooling)
 }
 

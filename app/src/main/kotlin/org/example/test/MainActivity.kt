@@ -8,11 +8,6 @@ import android.content.Context
 import android.location.Location
 import android.os.Bundle
 import android.os.Looper
-import android.graphics.PointF
-import android.graphics.RectF
-import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -93,17 +88,7 @@ class MainActivity : ComponentActivity() {
 
 // ---------------------------------------------------------------- data
 
-/** A dropped pin; when [category] is set it is a local business listing (see BusinessEditor.kt). [building] = suggested-building id it sits on. */
-data class Pin(
-    val id: Long, val title: String, val lat: Double, val lon: Double,
-    val category: String = "", val opens: String = "", val closes: String = "",
-    val phone: String = "", val notes: String = "", val building: String = "",
-    val outlineSrc: String = "", // where the outline came from: "ai" (imagery detector) | "osm" | "overture" | "basemap"
-    val outline: String = "", // building outline, "lon,lat;lon,lat;..." (auto-detected from imagery, see Footprints.kt)
-    val outlineSeen: String = "",   // cross-check of the saved outline against map sources: "OGM" letters, "-" none, "*" = Google/Microsoft data not loaded here, "" not checked (see FootprintFit)
-    val outlineStatus: String = "", // "draft" (not reviewed; also what "" means when there is an outline) | "confirmed" (owner said it looks right) | "matched" (saved, and identical to an existing map building, so not drawn separately)
-    val address: String = "",       // optional street address, only used to sanity-check the outline's position
-)
+data class Pin(val id: Long, val title: String, val lat: Double, val lon: Double)
 data class SearchHit(val name: String, val lat: Double, val lon: Double, val distanceM: Double? = null)
 
 private const val LIBERTY_STYLE = "https://tiles.openfreemap.org/styles/liberty"
@@ -296,48 +281,11 @@ private fun List<Pin>.toCollection(zoom: Double): FeatureCollection {
     })
 }
 
-/** State of a dropped pin being dragged (long-press it, then move the finger). [pinId] < 0 = no drag. */
-private class PinDrag {
-    var pinId = -1L
-    var dx = 0f; var dy = 0f          // finger minus pin tip, in px, so the pin does not jump under the finger
-    var mapCancelled = false          // the map's own gesture detector got a CANCEL, so it stops panning
-    fun reset() { pinId = -1L; mapCancelled = false }
-}
-
-/** The dropped pin under [pt] (generous finger-sized box; the icon is anchored at its tip, so the box reaches up to the head). */
-private fun findDroppedPin(m: MapLibreMap, pt: PointF, pins: List<Pin>, density: Float): Pin? {
-    val st = m.style ?: return null
-    val r = 28f * density
-    val box = RectF(pt.x - r, pt.y - 2f * r, pt.x + r, pt.y + r)
-    val pid = m.queryRenderedFeatures(box, *PinAnim.tapLayers(st))
-        .mapNotNull { PinAnim.normalize(it)?.getStringProperty("pid") }
-        .firstOrNull { it.startsWith("drop:") } ?: return null
-    val id = pid.removePrefix("drop:").toLongOrNull() ?: return null
-    return pins.firstOrNull { it.id == id }
-}
-
-/** An outline being edited by hand (corner handles). [ring] is live; nothing is saved to the pin until "Save outline". */
-private class OutlineEdit(val pinId: Long, val ring: MutableList<DoubleArray>) {
-    var owns = false            // the current touch started on a handle, so this listener owns the gesture
-    var grab = -1               // index of the corner being dragged
-    var dragged = false
-    var downX = 0f; var downY = 0f
-    var longPress: Runnable? = null
-}
-
-/** Warnings found before confirming an outline; the person can still confirm. */
-private class PendingConfirm(val pinId: Long, val ring: List<DoubleArray>?, val src: String?, val msgs: List<String>, val fromEditor: Boolean, val status: String = "confirmed", val seen: String = "")
-
 private const val KEY_PINS = "saved_pins"
 
 private fun savePins(ctx: Context, pins: List<Pin>) {
     val arr = JSONArray()
-    pins.forEach {
-        arr.put(JSONObject().put("id", it.id).put("title", it.title).put("lat", it.lat).put("lon", it.lon)
-            .put("category", it.category).put("opens", it.opens).put("closes", it.closes)
-            .put("phone", it.phone).put("notes", it.notes).put("building", it.building).put("outline", it.outline).put("outlineSrc", it.outlineSrc)
-            .put("outlineStatus", it.outlineStatus).put("outlineSeen", it.outlineSeen).put("address", it.address))
-    }
+    pins.forEach { arr.put(JSONObject().put("id", it.id).put("title", it.title).put("lat", it.lat).put("lon", it.lon)) }
     ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).edit().putString(KEY_PINS, arr.toString()).apply()
 }
 
@@ -345,11 +293,7 @@ private fun loadPins(ctx: Context): List<Pin> = runCatching {
     val arr = JSONArray(ctx.getSharedPreferences("map_prefs", Context.MODE_PRIVATE).getString(KEY_PINS, "[]"))
     (0 until arr.length()).map {
         val o = arr.getJSONObject(it)
-        Pin(id = o.getLong("id"), title = o.getString("title"), lat = o.getDouble("lat"), lon = o.getDouble("lon"),
-            category = o.optString("category"), opens = o.optString("opens"), closes = o.optString("closes"),
-            phone = o.optString("phone"), notes = o.optString("notes"), building = o.optString("building"),
-            outlineSrc = o.optString("outlineSrc"), outline = o.optString("outline"),
-            outlineStatus = o.optString("outlineStatus"), outlineSeen = o.optString("outlineSeen"), address = o.optString("address"))
+        Pin(o.getLong("id"), o.getString("title"), o.getDouble("lat"), o.getDouble("lon"))
     }
 }.getOrDefault(emptyList())
 
@@ -412,13 +356,10 @@ fun MapScreen() {
     }
 
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
+    val captures = remember { mutableStateListOf<Capture>().apply { addAll(CaptureStore.load(context)) } }
+    var showCapture by remember { mutableStateOf(false) }
+    var selectedCapture by remember { mutableStateOf<Capture?>(null) }
     var selected by remember { mutableStateOf<Pin?>(null) }
-    val drag = remember { PinDrag() }
-    var detecting by remember { mutableStateOf<Long?>(null) } // pin id whose outline is being detected
-    var editing by remember { mutableStateOf<Pin?>(null) } // business editor dialog
-    var outlineEdit by remember { mutableStateOf<OutlineEdit?>(null) }  // outline corner editor
-    var pendingConfirm by remember { mutableStateOf<PendingConfirm?>(null) } // "check this outline" dialog
-    var checking by remember { mutableStateOf(false) }
     val filterUi = remember { FilterUi(PoiFilter.options) }                                // always-visible category pills
     val transitUi = remember { TransitUi() }                           // jeepney / tricycle terminal card + routes
     val cardPadPx = (270 * context.resources.displayMetrics.density).toInt() // camera bottom padding that clears the card
@@ -456,43 +397,9 @@ fun MapScreen() {
         onDispose { lifecycle.removeObserver(observer) }
     }
 
-    /**
-     * Gives a pin its building outline. With the detector set up: aerial imagery + on-device model first, and the map's
-     * existing building (OSM / Overture / basemap) if that fails. Without models: the existing building straight away.
-     * [quiet]: no toast when nothing could be found.
-     */
-    fun detectOutline(id: Long, quiet: Boolean = false) {
-        val p = pins.firstOrNull { it.id == id } ?: return
-        if (detecting != null) return
-        fun toast(msg: String) { if (!quiet) android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show() }
-        fun store(ring: List<DoubleArray>, src: String) {
-            val i = pins.indexOfFirst { it.id == id }
-            if (i < 0 || pins[i].lat != p.lat || pins[i].lon != p.lon) return // removed or moved meanwhile: result is stale
-            pins[i] = pins[i].copy(outline = Footprints.encode(ring), outlineSrc = src, outlineStatus = "draft", outlineSeen = "")
-            if (selected?.id == id) selected = pins[i]
-        }
-        // read the map's own buildings now (needs the main thread and the pin on screen)
-        val existing = map?.let { Footprints.existingAt(it, p.lat, p.lon, mapView.width, mapView.height) }
-        if (!Footprints.ready(context)) {
-            if (existing != null) store(existing.ring, existing.src) else toast(Footprints.SETUP_HINT)
-            return
-        }
-        if (existing != null) store(existing.ring, existing.src) // show the map's own building at once; the imagery result replaces it
-        detecting = id
-        scope.launch {
-            val res = Footprints.detect(context, p.lat, p.lon)
-            detecting = null
-            when {
-                res is Footprints.Outcome.Ok -> store(res.ring, "ai")
-                existing == null && res is Footprints.Outcome.Fail -> toast(res.msg)
-            }
-        }
-    }
-
-    fun addPin(title: String, lat: Double, lon: Double, building: String = ""): Pin {
-        val p = Pin(nextId++, title, lat, lon, building = building)
+    fun addPin(title: String, lat: Double, lon: Double): Pin {
+        val p = Pin(nextId++, title, lat, lon)
         pins.add(p); selected = p
-        detectOutline(p.id, quiet = true) // existing building at once; the imagery detector (if set up) takes a few seconds
         return p
     }
 
@@ -518,18 +425,16 @@ fun MapScreen() {
                 saveCamera(context, m.cameraPosition)
             }
             m.addOnMapClickListener { latLng ->
-                if (outlineEdit != null) return@addOnMapClickListener true // editing an outline: taps are for the handles
                 val pt = m.projection.toScreenLocation(latLng)
+                // a user-captured footprint/path: open its card
+                UserCaptures.hitId(m, pt.x, pt.y)?.let { id ->
+                    captures.firstOrNull { it.id == id }?.let { selectedCapture = it; selected = null; return@addOnMapClickListener true }
+                }
                 // tap a pin: it tilts in 3D (tap it again, or the empty map, to tilt it back). Nothing else for now.
                 val st = m.style
                 val hit = if (st == null) null else m.queryRenderedFeatures(pt, *PinAnim.tapLayers(st))
                     .firstOrNull { PinAnim.normalize(it) != null }
-                val hitPid = hit?.let { PinAnim.normalize(it) }?.getStringProperty("pid")
-                val wasSelected = PinAnim.current
                 PinAnim.onTap(scope, m, hit)
-                // a dropped pin opens its card (move / edit / remove); tapping it again, another pin or the empty map closes it
-                selected = if (hitPid != null && hitPid.startsWith("drop:") && hitPid != wasSelected)
-                    pins.firstOrNull { it.id == hitPid.removePrefix("drop:").toLongOrNull() } else null
                 // a terminal pin: show where its vehicles go; anything else (or empty map) clears the route
                 val pid = hit?.let { PinAnim.normalize(it) }?.getStringProperty("pid")
                 if (pid != null && pid.startsWith("transit:"))
@@ -538,100 +443,7 @@ fun MapScreen() {
                 hit != null
             }
             m.addOnMapLongClickListener { latLng ->
-                if (outlineEdit != null) return@addOnMapLongClickListener true
-                val pt = m.projection.toScreenLocation(latLng)
-                val grabbed = findDroppedPin(m, pt, pins, context.resources.displayMetrics.density)
-                if (grabbed != null) {
-                    // long-press ON a dropped pin: pick it up. The touch listener below moves it with the finger.
-                    PinAnim.onTap(scope, m, null) // release a tilted (selected) copy first
-                    val tip = m.projection.toScreenLocation(LatLng(grabbed.lat, grabbed.lon))
-                    drag.pinId = grabbed.id; drag.dx = pt.x - tip.x; drag.dy = pt.y - tip.y; drag.mapCancelled = false
-                    selected = null
-                    mapView.parent?.requestDisallowInterceptTouchEvent(true)
-                    mapView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                } else {
-                    addPin("Dropped pin", latLng.latitude, latLng.longitude, Suggested.buildingAt(m, latLng))
-                }
-                true
-            }
-            // While a pin is being dragged this listener swallows the touch stream, so the map does not pan under it.
-            // Outline editor: drag a corner, tap a mid-edge dot to add a corner, long-press a corner to delete it.
-            fun editTouch(oe: OutlineEdit, ev: MotionEvent): Boolean {
-            val density = context.resources.displayMetrics.density
-            val slop = ViewConfiguration.get(context).scaledTouchSlop
-            fun redraw() { m.style?.let { Footprints.renderEdit(it, oe.ring) } }
-            return when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    val h = Footprints.hit(m, oe.ring, ev.x, ev.y, 28f * density)
-                    if (h == null) { oe.owns = false; return false } // not on a handle: the map pans as usual
-                    oe.owns = true; oe.dragged = false; oe.downX = ev.x; oe.downY = ev.y
-                    if (h.second) { // mid-edge dot: add a corner there (and drag it, if the finger moves)
-                        val a = oe.ring[h.first]; val b = oe.ring[(h.first + 1) % oe.ring.size]
-                        oe.ring.add(h.first + 1, doubleArrayOf((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
-                        oe.grab = h.first + 1
-                        redraw()
-                    } else {
-                        oe.grab = h.first
-                        oe.longPress = Runnable {
-                            if (oe.owns && oe.grab >= 0 && !oe.dragged && oe.ring.size > 3) {
-                                oe.ring.removeAt(oe.grab); oe.grab = -1
-                                mapView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                redraw()
-                            }
-                        }.also { mapView.postDelayed(it, ViewConfiguration.getLongPressTimeout().toLong()) }
-                    }
-                    mapView.parent?.requestDisallowInterceptTouchEvent(true)
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!oe.owns) return false
-                    if (oe.grab >= 0) {
-                        if (!oe.dragged && Math.hypot((ev.x - oe.downX).toDouble(), (ev.y - oe.downY).toDouble()) > slop) {
-                            oe.dragged = true; oe.longPress?.let { mapView.removeCallbacks(it) }
-                        }
-                        if (oe.dragged) {
-                            val ll = m.projection.fromScreenLocation(PointF(ev.x, ev.y))
-                            oe.ring[oe.grab] = doubleArrayOf(ll.longitude, ll.latitude)
-                            redraw()
-                        }
-                    }
-                    true
-                }
-                else -> { // UP / CANCEL
-                    val mine = oe.owns
-                    oe.longPress?.let { mapView.removeCallbacks(it) }
-                    oe.owns = false; oe.grab = -1; oe.dragged = false
-                    mine
-                }
-            }
-            }
-            mapView.setOnTouchListener { _, ev ->
-                val oe = outlineEdit
-                if (oe != null) return@setOnTouchListener editTouch(oe, ev)
-                if (drag.pinId < 0) return@setOnTouchListener false
-                if (!drag.mapCancelled) { // the map saw the DOWN and the long-press: tell it the gesture is over
-                    val c = MotionEvent.obtain(ev); c.action = MotionEvent.ACTION_CANCEL
-                    mapView.onTouchEvent(c); c.recycle(); drag.mapCancelled = true
-                }
-                val i = pins.indexOfFirst { it.id == drag.pinId }
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_MOVE -> if (i >= 0) {
-                        val ll = m.projection.fromScreenLocation(PointF(ev.x - drag.dx, ev.y - drag.dy))
-                        pins[i] = pins[i].copy(lat = ll.latitude, lon = ll.longitude)
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (i >= 0) {
-                            val p = pins[i]
-                            var moved = p.copy(building = Suggested.buildingAt(m, LatLng(p.lat, p.lon))) // may sit on another building now
-                            val offBuilding = moved.outline.isEmpty() || !Footprints.contains(moved.outline, moved.lat, moved.lon)
-                            if (offBuilding) moved = moved.copy(outline = "", outlineSrc = "", outlineStatus = "", outlineSeen = "") // left its building: drop the old outline
-                            pins[i] = moved; selected = moved // card reopens with the new coordinates
-                            if (offBuilding) detectOutline(moved.id, quiet = true) // ...and outline the new one
-                        }
-                        drag.reset()
-                    }
-                }
-                true
+                addPin("Dropped pin", latLng.latitude, latLng.longitude); true
             }
         }
     }
@@ -639,7 +451,6 @@ fun MapScreen() {
     // --- load the single 3D style (Liberty)
     LaunchedEffect(map) {
         val m = map ?: return@LaunchedEffect
-        val suggested = withContext(Dispatchers.IO) { Suggested.prepare(context) } // null when the APK has no data
         m.setStyle(Style.Builder().fromUri(LIBERTY_STYLE)) { style ->
             ensureBuildings3D(style)
             keepExtrusionsVisible(style)
@@ -650,23 +461,28 @@ fun MapScreen() {
             Infra.addLayer(style) // real bridges / tunnels / stairs + curved props
             addPinsLayer(style)
             Detail.addLayers(style) // OSM detail + 3D pins for POIs / entrances / parking
-            Footprints.addLayers(style) // auto-detected building outlines under the dropped pins
-            Suggested.addLayers(style, suggested) // buildings OSM lacks (Overture, built in CI), coloured by dataset
             ensureBuildingGround(style) // gray underlay beneath the extrusions (hides roof glitches)
             Transit.addLayers(style) // shaded terminal lots + route lines / tricycle zones
+            UserCaptures.addLayers(style) // footprints / paths captured with the camera (drawn on top)
             styleVersion++
         }
+    }
+
+    // --- captured footprints: persist, and push into the style whenever they (or the style) change
+    LaunchedEffect(captures.toList()) { CaptureStore.save(context, captures.toList()) }
+    LaunchedEffect(styleVersion, captures.toList()) {
+        if (styleVersion == 0) return@LaunchedEffect
+        map?.style?.let { UserCaptures.update(it, captures.toList()) }
     }
 
     // --- persist pins whenever they change
     LaunchedEffect(pins.toList()) { savePins(context, pins.toList()) }
 
     // --- push pins into the style whenever they (or the style) change
-    LaunchedEffect(styleVersion, pins.toList(), zoomKey, outlineEdit) {
+    LaunchedEffect(styleVersion, pins.toList(), zoomKey) {
         val m = map ?: return@LaunchedEffect
         if (styleVersion == 0) return@LaunchedEffect
         Detail.setUserPins(pins.toList()) // dropped pins use the same 3D pin as POIs
-        m.style?.let { Footprints.render(it, pins.toList(), outlineEdit?.pinId) }
         Detail.request(scope, m, m.cameraPosition.zoom)
     }
 
@@ -773,59 +589,6 @@ fun MapScreen() {
         m.animateCamera(CameraUpdateFactory.newCameraPosition(
             CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).tilt(TILT_3D).build()
         ), 1500)
-    }
-
-    // ---- outline review: "Looks right" / hand editing, with warnings (never blocking) -------------------------------
-    fun gpsFix(): Location? = map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.lastKnownLocation
-
-    /** Marks the outline confirmed by the owner; [ring] (if given) replaces the stored outline first (a hand edit). */
-    fun applyConfirm(pinId: Long, ring: List<DoubleArray>?, src: String?, status: String = "confirmed", seen: String = "") {
-        val i = pins.indexOfFirst { it.id == pinId }
-        if (i < 0) return
-        var p = pins[i]
-        if (ring != null) p = p.copy(outline = Footprints.encode(ring), outlineSrc = src ?: p.outlineSrc)
-        p = p.copy(outlineStatus = status, outlineSeen = seen)
-        pins[i] = p
-        if (selected?.id == pinId) selected = p
-    }
-
-    fun endEdit() {
-        val oe = outlineEdit ?: return
-        outlineEdit = null
-        map?.style?.let { Footprints.renderEdit(it, null) }
-        selected = pins.firstOrNull { it.id == oe.pinId }
-    }
-
-    /** Runs the cross-checks; confirms straight away when clean, otherwise shows the warnings and lets the person decide. */
-    fun confirmOutline(pinId: Long, ring: List<DoubleArray>?, src: String?, fromEditor: Boolean) {
-        val p = pins.firstOrNull { it.id == pinId } ?: return
-        val drawn = ring ?: Footprints.decode(p.outline)
-        if (checking) return
-        // Fit to the map's existing buildings first (main thread, reads what is drawn): same shape as the building it
-        // sits on, or with the overlapping part cut off. Other pins' outlines are not considered.
-        val fit = FootprintFit.fit(map, drawn, p.lat, p.lon, mapView.width, mapView.height)
-        val r = fit.ring
-        val finalRing: List<DoubleArray>? = if (fit.kind == FootprintFit.Kind.SNAPPED || fit.kind == FootprintFit.Kind.CLIPPED) fit.ring else ring
-        val finalSrc = when (fit.kind) { FootprintFit.Kind.SNAPPED -> fit.src; FootprintFit.Kind.CLIPPED -> "manual"; else -> src }
-        val status = if (fit.kind == FootprintFit.Kind.SNAPPED) "matched" else "confirmed"
-        checking = true
-        scope.launch {
-            val msgs = Footprints.check(context, p, r, pins.toList(), gpsFix()) + fit.notes
-            checking = false
-            if (msgs.isEmpty()) { applyConfirm(pinId, finalRing, finalSrc, status, fit.seen); if (fromEditor) endEdit() }
-            else pendingConfirm = PendingConfirm(pinId, finalRing, finalSrc, msgs, fromEditor, status, fit.seen)
-        }
-    }
-
-    /** Opens the corner editor on a pin's outline (or on a small square around the pin when it has none). */
-    fun startEdit(pin: Pin) {
-        val m = map ?: return
-        val ring = Footprints.decode(pin.outline).toMutableList().ifEmpty { Footprints.defaultSquare(pin.lat, pin.lon) }
-        selected = null
-        PinAnim.onTap(scope, m, null)
-        outlineEdit = OutlineEdit(pin.id, ring)
-        m.style?.let { Footprints.renderEdit(it, ring) }
-        if (m.cameraPosition.zoom < 18.0) flyTo(pin.lat, pin.lon, 19.0)
     }
 
     /** A text search starts fresh: reset the picked pills and the map filter, and drop the selected pin. */
@@ -1078,6 +841,7 @@ fun MapScreen() {
                 }
             }) { Text(if (indoor) "Out" else "In") }
             SmallFloatingActionButton(onClick = { showModels = true }) { Text("GLB") }
+            SmallFloatingActionButton(onClick = { showCapture = true }) { Text("Scan") }
         }
 
         // ---- floor selector (indoor mode only)
@@ -1109,123 +873,46 @@ fun MapScreen() {
         }
 
         // ---- marker popup
-        if (transitUi.terminal == null && outlineEdit == null) selected?.let { pin ->
+        if (transitUi.terminal == null) selected?.let { pin ->
             Card(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(pin.title, style = MaterialTheme.typography.titleMedium)
-                    val sub = listOf(businessCategoryLabel(pin.category), openStatus(pin)).filter { it.isNotEmpty() }.joinToString(" · ")
-                    if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodyMedium)
-                    if (pin.phone.isNotEmpty()) Text(pin.phone, style = MaterialTheme.typography.bodySmall)
-                    if (pin.notes.isNotEmpty()) Text(pin.notes, style = MaterialTheme.typography.bodySmall)
-                    if (pin.address.isNotEmpty()) Text(pin.address, style = MaterialTheme.typography.bodySmall)
                     Text("%.5f, %.5f".format(pin.lat, pin.lon), style = MaterialTheme.typography.bodySmall)
-                    val status = Footprints.statusOf(pin)
-                    if (status.isNotEmpty()) Text("Outline: " + when (pin.outlineSrc) {
-                        "ai" -> "detected from imagery"; "osm" -> "OpenStreetMap building"
-                        "overture" -> "Overture suggested building"; "basemap" -> "basemap building"
-                        "manual" -> "drawn by hand"; else -> "saved" } +
-                        (when (status) { "confirmed" -> " · Confirmed by owner"; "matched" -> " · Confirmed, same as the map's building"; else -> " · Unreviewed (dashed)" }),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (status == "confirmed" || status == "matched") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)
-                    if (status == "confirmed" || status == "matched") FootprintFit.seenLabel(pin.outlineSeen).let {
-                        if (it.isNotEmpty()) Text(it, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Text("Long-press the pin, then drag to move it", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                        if (detecting == pin.id) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text("  Detecting outline…", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                            if (pin.outline.isNotEmpty()) TextButton({
-                                pins.indexOfFirst { it.id == pin.id }.let { i -> if (i >= 0) { pins[i] = pins[i].copy(outline = "", outlineSrc = "", outlineSeen = ""); selected = pins[i] } }
-                            }) { Text("Clear outline") }
-                            TextButton({ detectOutline(pin.id) }) { Text(if (pin.outline.isEmpty()) "Detect outline" else "Re-detect") }
-                            if (pin.outline.isEmpty()) TextButton({ startEdit(pin) }) { Text("Trace outline") }
-                        }
-                    }
-                    if (pin.outline.isNotEmpty() && detecting != pin.id) {
-                        val draft = Footprints.statusOf(pin).let { it != "confirmed" && it != "matched" }
-                        if (draft) Text("Does this outline look right?", style = MaterialTheme.typography.labelMedium)
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                            if (checking) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text("  Checking…", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                            } else {
-                                Spacer(Modifier.weight(1f))
-                                if (draft) TextButton({ confirmOutline(pin.id, null, null, false) }) { Text("Looks right") }
-                                TextButton({ startEdit(pin) }) { Text("Edit outline") }
-                            }
-                        }
-                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton({ editing = pin }) { Text("Edit") }
                         TextButton({ flyTo(pin.lat, pin.lon) }) { Text("Zoom") }
-                        TextButton({
-                            pins.removeAll { it.id == pin.id }; selected = null
-                            map?.let { PinAnim.onTap(scope, it, null) } // clear its tilted copy, if it was selected
-                        }) { Text("Remove") }
+                        TextButton({ pins.remove(pin); selected = null }) { Text("Remove") }
                         TextButton({ selected = null }) { Text("Close") }
                     }
                 }
             }
         }
 
-        // ---- outline corner editor bar
-        outlineEdit?.let { oe ->
+        // ---- captured footprint card
+        if (transitUi.terminal == null && selected == null) selectedCapture?.let { c ->
             Card(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("Edit outline", style = MaterialTheme.typography.titleMedium)
-                    Text("Drag a white corner to move it. Tap a small dot on an edge to add a corner. Long-press a corner to delete it.",
+                    Text(c.name, style = MaterialTheme.typography.titleMedium)
+                    Text(c.kind.label + (c.heightM?.let { " · %.1f m high".format(it) } ?: "") +
+                        " · ±%.1f m".format(c.accuracyM) + (if (c.squared) " · squared" else ""),
                         style = MaterialTheme.typography.bodySmall)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                        if (checking) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Text("  Checking…", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                        } else Spacer(Modifier.weight(1f))
-                        TextButton(enabled = !checking, onClick = { endEdit() }) { Text("Cancel") }
-                        TextButton(enabled = !checking, onClick = { confirmOutline(oe.pinId, oe.ring.toList(), "manual", true) }) { Text("Save outline") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton({ flyTo(c.pts.map { it[0] }.average(), c.pts.map { it[1] }.average(), 19.0) }) { Text("Zoom") }
+                        TextButton({ captures.remove(c); selectedCapture = null }) { Text("Delete") }
+                        TextButton({ selectedCapture = null }) { Text("Close") }
                     }
                 }
             }
         }
 
-        // ---- warnings before confirming an outline (they never block)
-        pendingConfirm?.let { pc ->
-            AlertDialog(
-                onDismissRequest = { pendingConfirm = null },
-                title = { Text("Check this outline") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        pc.msgs.forEach { Text("• $it") }
-                        Text("You can still confirm it if it is right.", style = MaterialTheme.typography.bodySmall)
-                    }
-                },
-                confirmButton = {
-                    TextButton({
-                        pendingConfirm = null
-                        applyConfirm(pc.pinId, pc.ring, pc.src, pc.status, pc.seen)
-                        if (pc.fromEditor) endEdit()
-                    }) { Text("Confirm anyway") }
-                },
-                dismissButton = {
-                    TextButton({
-                        pendingConfirm = null
-                        if (!pc.fromEditor) pins.firstOrNull { it.id == pc.pinId }?.let { startEdit(it) }
-                    }) { Text(if (pc.fromEditor) "Keep editing" else "Edit outline") }
-                },
-            )
-        }
-
-        // ---- business editor (local only)
-        editing?.let { p ->
-            BusinessDialog(p, onDismiss = { editing = null }, onSave = { saved ->
-                val i = pins.indexOfFirst { it.id == saved.id }
-                if (i >= 0) pins[i] = saved
-                selected = saved; editing = null
-            })
-        }
+        // ---- outdoor footprint capture (camera), drawn over everything
+        if (showCapture) CaptureScreen(
+            nextId = (captures.maxOfOrNull { it.id } ?: 0L) + 1L,
+            onClose = { showCapture = false },
+            onSave = { c ->
+                captures.add(c); showCapture = false; selectedCapture = c
+                flyTo(c.pts.map { it[0] }.average(), c.pts.map { it[1] }.average(), 19.0)
+            },
+        )
 
         // ---- glTF model map (WebView: MapLibre GL JS + three.js), drawn over everything
         if (showModels) {
