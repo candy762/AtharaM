@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -366,6 +367,8 @@ fun MapScreen() {
     val pins = remember { mutableStateListOf<Pin>().apply { addAll(loadPins(context)) } }
     var selected by remember { mutableStateOf<Pin?>(null) }          // a dropped pin whose sheet is open
     val fp = remember { FootprintEditor(FpStore.load(context)) }     // building-polygon ("pin footprint") tool
+    var dropPin by remember { mutableStateOf<Pin?>(null) }           // pin just dropped by the pin button: its "Dropped pin" sheet is open
+    var dropBarPx by remember { mutableIntStateOf(0) }               // measured height of that sheet (lifts the buttons)
     var fpBarPx by remember { mutableIntStateOf(0) }                 // measured height of the footprint toolbar (lifts the buttons)
     var transitCardPx by remember { mutableIntStateOf(0) }           // measured height of the transit card (lifts the locate button)
     var place by remember { mutableStateOf<PlaceInfo?>(null) }       // a map pin whose sheet is open
@@ -521,6 +524,7 @@ fun MapScreen() {
         if (styleVersion == 0) return@LaunchedEffect
         FpLayers.pushTrack(st, fp.gps.track.toList())
     }
+    LaunchedEffect(selected, place) { if (selected != null || place != null) dropPin = null } // another pin's sheet replaces it
     LaunchedEffect(fp.gps.active) { mapView.keepScreenOn = fp.gps.active }
     DisposableEffect(Unit) { onDispose { fp.gps.stop() } }
     // system back closes the footprint tool first
@@ -637,6 +641,18 @@ fun MapScreen() {
         m.animateCamera(CameraUpdateFactory.newCameraPosition(
             CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).tilt(TILT_3D).build()
         ), 1500)
+    }
+
+    /** Opens the building-footprint tool (shared by the pin sheet's "Create building footprints"). */
+    fun startFootprintTool() {
+        selected = null; place = null
+        map?.let { m ->
+            PinAnim.onTap(scope, m, null)
+            if (transitUi.terminal != null) Transit.clear(m, transitUi)
+        }
+        fp.startDraw()
+        if ((map?.cameraPosition?.zoom ?: 0.0) < 16.0)
+            android.widget.Toast.makeText(context, "Zoom in to street level to trace or pick buildings", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     /** A text search starts fresh: reset the picked pills and the map filter, and drop the selected pin. */
@@ -872,6 +888,8 @@ fun MapScreen() {
             val target = when {
                 fp.mode != FpMode.Off ->
                     nav + 12.dp + with(androidx.compose.ui.platform.LocalDensity.current) { fpBarPx.toDp() } + 20.dp
+                dropPin != null ->
+                    nav + 12.dp + with(androidx.compose.ui.platform.LocalDensity.current) { dropBarPx.toDp() } + 20.dp
                 transitUi.terminal != null ->
                     nav + 16.dp + with(androidx.compose.ui.platform.LocalDensity.current) { transitCardPx.toDp() } + 20.dp
                 sheetVisible ->
@@ -901,35 +919,52 @@ fun MapScreen() {
                 }
             }
 
-            // ---- pin-footprint button: directly below the my-location button, same style.
-            //      Starts the building-polygon tool; while it is on the button turns black and a second tap closes the tool.
-            val fpActive = fp.mode != FpMode.Off
+            // ---- map-pin button: directly below the my-location button, same style.
+            //      Drops a red pin at the map centre and opens the "Dropped pin" sheet (footprints / pin only).
+            //      While the footprint tool or that sheet is open the button is black; tapping it then closes them.
+            val fpActive = fp.mode != FpMode.Off || dropPin != null
             SmallFloatingActionButton(
                 onClick = {
-                    if (!fpActive) {
+                    if (fp.mode != FpMode.Off) {
+                        if (fp.isDirty) fp.confirmDiscard = true else fp.discard()
+                    } else if (dropPin != null) {
+                        dropPin = null                                   // the pin stays: it was saved when dropped
+                    } else {
                         selected = null; place = null
                         map?.let { m ->
                             PinAnim.onTap(scope, m, null)
                             if (transitUi.terminal != null) Transit.clear(m, transitUi)
+                            m.cameraPosition.target?.let { c ->
+                                val p = Pin(nextId++, "Dropped pin", c.latitude, c.longitude)
+                                pins.add(p)                              // auto-saved (pins are persisted on change); drawn as the red 3D pin
+                                dropPin = p
+                                if (m.cameraPosition.zoom < 16.5) m.animateCamera(CameraUpdateFactory.zoomTo(17.0), 600) // pins show at street zoom
+                            }
                         }
-                        fp.startDraw()
-                        if ((map?.cameraPosition?.zoom ?: 0.0) < 16.0)
-                            android.widget.Toast.makeText(context, "Zoom in to street level to trace or pick buildings", android.widget.Toast.LENGTH_SHORT).show()
-                    } else if (fp.isDirty) fp.confirmDiscard = true else fp.discard()
+                    }
                 },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = bottom),
                 containerColor = if (fpActive) androidx.compose.ui.graphics.Color.Black else androidx.compose.ui.graphics.Color.White,
                 contentColor = if (fpActive) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black,
             ) {
-                // pin: disc on a rounded stem (proportions of the supplied 512 px icon)
-                val ink = if (fpActive) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black
-                Canvas(Modifier.size(28.dp).semantics { contentDescription = "Pin building footprint" }) {
-                    val k = size.minDimension / 512f
-                    drawLine(ink, Offset(255f * k, 240f * k), Offset(255f * k, 450f * k),
-                        strokeWidth = 30f * k, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                    drawCircle(ink, radius = 106f * k, center = Offset(255f * k, 168f * k))
-                }
+                Icon(
+                    painterResource(R.drawable.ic_map_pins),
+                    contentDescription = "Drop a pin",
+                    modifier = Modifier.size(28.dp),
+                )
             }
+        }
+
+        // ---- "Dropped pin" sheet (right after the pin button dropped a pin)
+        if (dropPin != null && fp.mode == FpMode.Off) {
+            BackHandler { dropPin = null }
+            DropPinSheet(
+                onClose = { dropPin = null },
+                onFootprints = { dropPin = null; startFootprintTool() },
+                onPinOnly = { dropPin = null },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
+                    .onSizeChanged { dropBarPx = it.height },
+            )
         }
 
         // ---- building polygon toolbar (draw / edit)

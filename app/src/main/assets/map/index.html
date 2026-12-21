@@ -632,6 +632,13 @@ function applyPalette() {
       if (has(k, 'waterway') || (has(k, 'water') && !has(k, 'transport'))) c = PAL.waterway;
       else if (has(k, 'transportation', 'road', 'bridge', 'tunnel', 'highway')) {
         if (has(k, 'motorway', 'trunk', 'primary')) c = casing ? PAL.slateCasing : PAL.slate;
+        // national roads = OSM "secondary": slate too. Liberty draws secondary + tertiary in one layer, so split by class.
+        else if (has(k, 'secondary') && has(k, 'tertiary')) {
+          set(l.id, 'line-color', ['match', ['get', 'class'], 'secondary', casing ? PAL.slateCasing : PAL.slate,
+                                   casing ? PAL.localCasing : PAL.local]);
+          continue;
+        }
+        else if (has(k, 'secondary')) c = casing ? PAL.slateCasing : PAL.slate;
         else if (has(k, 'rail', 'transit', 'subway')) c = PAL.rail;
         else if (has(k, 'path', 'pedestrian', 'footway', 'steps')) c = casing ? null : PAL.path;
         else c = casing ? PAL.localCasing : PAL.local;

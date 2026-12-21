@@ -710,7 +710,7 @@ object FpTap {
     }
 
     /** A faint background shape for the sheet's preview: a road line or a building outline near the footprint. */
-    class Outline(val pts: List<Pt>, val closed: Boolean)
+    class Outline(val pts: List<Pt>, val closed: Boolean, val cls: String = "")
 
     /** Rendered roads / building outlines around [ring] (capped), for the preview background. Main thread only. */
     fun nearbyOutlines(m: MapLibreMap, ring: List<Pt>): List<Outline> {
@@ -734,8 +734,8 @@ object FpTap {
         val out = ArrayList<Outline>()
         if (roadIds.isNotEmpty()) m.queryRenderedFeatures(rect, *roadIds.toTypedArray()).take(200).forEach { f ->
             when (val g = f.geometry()) {
-                is LineString -> out.add(Outline(pts(g.coordinates()), false))
-                is MultiLineString -> g.coordinates().forEach { out.add(Outline(pts(it), false)) }
+                is LineString -> out.add(Outline(pts(g.coordinates()), false, f.getStringProperty("class").orEmpty()))
+                is MultiLineString -> g.coordinates().forEach { out.add(Outline(pts(it), false, f.getStringProperty("class").orEmpty())) }
                 else -> {}
             }
         }
@@ -759,7 +759,7 @@ private val FpBlue = Color(0xFF1976D2)
 private val FpBlueTint = Color(0xFFE3F0FC)
 private val FpBlueDeep = Color(0xFF0D47A1)
 
-private fun fpIcon(name: String, path: String): ImageVector =
+internal fun fpIcon(name: String, path: String): ImageVector =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
         .addPath(addPathNodes(path), fill = SolidColor(Color.Black))
         .build()
@@ -769,7 +769,7 @@ private val FpIconRedo = fpIcon("redo", "M18.4,10.6C16.55,8.99 14.15,8 11.5,8c-4
 private val FpIconDelete = fpIcon("delete", "M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z")
 private val FpIconCheck = fpIcon("check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
 private val FpIconLocate = fpIcon("my_location", "M12,8c-2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4 -1.79,-4 -4,-4zM20.94,11c-0.46,-4.17 -3.77,-7.48 -7.94,-7.94L13,1h-2v2.06C6.83,3.52 3.52,6.83 3.06,11L1,11v2h2.06c0.46,4.17 3.77,7.48 7.94,7.94L11,23h2v-2.06c4.17,-0.46 7.48,-3.77 7.94,-7.94L23,13v-2h-2.06zM12,19c-3.87,0 -7,-3.13 -7,-7s3.13,-7 7,-7 7,3.13 7,7 -3.13,7 -7,7z")
-private val FpIconBuilding = fpIcon("apartment", "M17,11L17,5c0,-1.1 -0.9,-2 -2,-2L9,3c-1.1,0 -2,0.9 -2,2v2L5,7c-1.1,0 -2,0.9 -2,2v12h8v-4h2v4h8L21,13c0,-1.1 -0.9,-2 -2,-2h-2zM7,19L5,19v-2h2v2zM7,15L5,15v-2h2v2zM7,11L5,11L5,9h2v2zM11,15L9,15v-2h2v2zM11,11L9,11L9,9h2v2zM11,7L9,7L9,5h2v2zM15,15h-2v-2h2v2zM15,11h-2L13,9h2v2zM15,7h-2L13,5h2v2zM19,19h-2v-2h2v2zM19,15h-2v-2h2v2z")
+internal val FpIconBuilding = fpIcon("apartment", "M17,11L17,5c0,-1.1 -0.9,-2 -2,-2L9,3c-1.1,0 -2,0.9 -2,2v2L5,7c-1.1,0 -2,0.9 -2,2v12h8v-4h2v4h8L21,13c0,-1.1 -0.9,-2 -2,-2h-2zM7,19L5,19v-2h2v2zM7,15L5,15v-2h2v2zM7,11L5,11L5,9h2v2zM11,15L9,15v-2h2v2zM11,11L9,11L9,9h2v2zM11,7L9,7L9,5h2v2zM15,15h-2v-2h2v2zM15,11h-2L13,9h2v2zM15,7h-2L13,5h2v2zM19,19h-2v-2h2v2zM19,15h-2v-2h2v2z")
 
 /** Icon-over-label outlined action tile (Undo / Redo / Remove point). */
 @Composable
@@ -816,9 +816,20 @@ private fun FpPreview(ring: List<Pt>, outlines: List<FpTap.Outline>, selected: I
                 drawPath(path, Color(0xFFDDE2E8))
                 drawPath(path, Color(0xFFC9D0D8), style = Stroke(1.dp.toPx()))
             }
-            outlines.filter { !it.closed && it.pts.size >= 2 }.forEach {
+            val roads = outlines.filter { !it.closed && it.pts.size >= 2 }
+            val isMajor = { c: String -> c.removeSuffix("_link") in setOf("motorway", "trunk", "primary", "secondary") }
+            roads.filter { !isMajor(it.cls) }.forEach {
                 drawPath(pathOf(it.pts, false), Color.White,
                     style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            // major + national (secondary) roads: dark slate with a darker casing, on top of the local streets
+            roads.filter { isMajor(it.cls) }.forEach {
+                drawPath(pathOf(it.pts, false), Color(0xFF3B5571),
+                    style = Stroke(8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            roads.filter { isMajor(it.cls) }.forEach {
+                drawPath(pathOf(it.pts, false), Color(0xFF53708F),
+                    style = Stroke(5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
 
             val pts = ring.map { at(it) }

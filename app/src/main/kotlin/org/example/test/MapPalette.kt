@@ -2,6 +2,7 @@ package org.example.test
 
 import android.graphics.Color
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.BackgroundLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
@@ -10,7 +11,7 @@ import org.maplibre.android.style.layers.SymbolLayer
 
 /**
  * Map palette (applied on top of the OpenFreeMap "Liberty" style, matching layers by id / source-layer):
- *  - slate blue: major highways and arterials (motorway, trunk, primary), with a darker slate casing
+ *  - slate blue: major highways and arterials (motorway, trunk, primary) and national roads (OSM secondary), with a darker slate casing
  *  - white with light-gray borders: secondary and local streets
  *  - light cyan: rivers, creeks and water bodies
  *  - mint / pale sage: parks, green spaces, vegetation
@@ -33,6 +34,14 @@ object MapPalette {
     private val RAIL = Color.parseColor("#B9C5D1")
 
     private fun has(k: String, vararg w: String) = w.any { k.contains(it) }
+
+    /** Slate for class "secondary", the normal white / gray-border street color for everything else in the same layer. */
+    private fun secondaryOnly(casing: Boolean): Expression =
+        Expression.match(
+            Expression.get("class"),
+            Expression.literal("secondary"), Expression.color(if (casing) SLATE_CASING else SLATE),
+            Expression.color(if (casing) LOCAL_CASING else LOCAL),
+        )
 
     fun apply(style: Style) {
         val base = style.layers.filterIsInstance<org.maplibre.android.style.layers.FillExtrusionLayer>()
@@ -57,16 +66,22 @@ object MapPalette {
                     if (l.sourceId != base) continue
                     val k = (l.id + " " + l.sourceLayer).lowercase()
                     val casing = k.contains("casing")
+                    // Liberty draws secondary + tertiary in ONE layer ("road_secondary_tertiary"): split them by class
+                    var mixedSecondary = false
                     val color = when {
                         has(k, "waterway") -> WATERWAY
                         has(k, "water") && !has(k, "transport") -> WATERWAY
                         !has(k, "transportation", "road", "bridge", "tunnel", "highway") -> null
                         has(k, "motorway", "trunk", "primary") -> if (casing) SLATE_CASING else SLATE
+                        // national roads = OSM "secondary": same slate as the major roads
+                        has(k, "secondary") && has(k, "tertiary") -> { mixedSecondary = true; null }
+                        has(k, "secondary") -> if (casing) SLATE_CASING else SLATE
                         has(k, "rail", "transit", "subway") -> RAIL
                         has(k, "path", "pedestrian", "footway", "steps") -> if (casing) null else PATH
                         else -> if (casing) LOCAL_CASING else LOCAL   // secondary, tertiary, minor, service, ...
                     }
                     if (color != null) l.setProperties(lineColor(color))
+                    else if (mixedSecondary) l.setProperties(lineColor(secondaryOnly(casing)))
                 }
                 is SymbolLayer -> {
                     if (l.sourceId == base && has((l.id + " " + l.sourceLayer).lowercase(), "water_name", "waterway"))
