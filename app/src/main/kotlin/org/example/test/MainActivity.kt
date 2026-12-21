@@ -370,6 +370,9 @@ fun MapScreen() {
     var dropPin by remember { mutableStateOf<Pin?>(null) }           // pin just dropped by the pin button: its "Dropped pin" sheet is open
     var fpPinId by remember { mutableStateOf<Long?>(null) }          // pin that started the footprint tool: moves to the new footprint's centre when saved
     var fpIdsBefore by remember { mutableStateOf<Set<Any>>(emptySet()) }
+    var gettingFix by remember { mutableStateOf(false) }             // waiting for an accurate GPS fix before dropping the pin
+    val fixCancel = remember { arrayOfNulls<() -> Unit>(1) }         // cancels that wait
+    DisposableEffect(Unit) { onDispose { fixCancel[0]?.invoke() } }
     var dropBarPx by remember { mutableIntStateOf(0) }               // measured height of that sheet (lifts the buttons)
     var fpBarPx by remember { mutableIntStateOf(0) }                 // measured height of the footprint toolbar (lifts the buttons)
     var transitCardPx by remember { mutableIntStateOf(0) }           // measured height of the transit card (lifts the locate button)
@@ -669,6 +672,89 @@ fun MapScreen() {
             android.widget.Toast.makeText(context, "Zoom in to street level to trace or pick buildings", android.widget.Toast.LENGTH_SHORT).show()
     }
 
+    /** Drops the red pin exactly at [loc], opens its sheet and flies there, then lets a better fix refine it for 10 s. */
+    fun dropPinHere(loc: Location) {
+        val m = map ?: return
+        selected = null; place = null
+        PinAnim.onTap(scope, m, null)
+        if (transitUi.terminal != null) Transit.clear(m, transitUi)
+        val p = Pin(nextId++, "Dropped pin", loc.latitude, loc.longitude)
+        pins.add(p)                                  // auto-saved (pins are persisted on change); drawn as the red 3D pin
+        dropPin = p
+        flyTo(loc.latitude, loc.longitude, maxOf(m.cameraPosition.zoom, ZOOM_STREET)) // pins only draw at street zoom
+        refinePin(p.id, if (loc.hasAccuracy()) loc.accuracy else 15f)
+    }
+
+    /** For 10 s after the drop, nudge the pin whenever a more accurate fix arrives. */
+    fun refinePin(id: Long, startAcc: Float) {
+        val engine = map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.locationEngine ?: return
+        var acc = startAcc
+        var stopped = false
+        lateinit var cb: LocationEngineCallback<LocationEngineResult>
+        fun stop() { if (!stopped) { stopped = true; engine.removeLocationUpdates(cb) } }
+        cb = object : LocationEngineCallback<LocationEngineResult> {
+            override fun onSuccess(result: LocationEngineResult?) {
+                val l = result?.lastLocation ?: return
+                if (!l.hasAccuracy() || l.accuracy >= acc) return
+                acc = l.accuracy
+                val i = pins.indexOfFirst { it.id == id }
+                if (i >= 0) {
+                    pins[i] = pins[i].copy(lat = l.latitude, lon = l.longitude)
+                    if (dropPin?.id == id) dropPin = pins[i]
+                }
+            }
+            override fun onFailure(exception: Exception) { stop() }
+        }
+        engine.requestLocationUpdates(
+            LocationEngineRequest.Builder(1000L).setPriority(LocationEngineRequest.PRIORITY_HIGH_ACCURACY).build(),
+            cb, Looper.getMainLooper()
+        )
+        scope.launch { delay(10_000); stop() }
+    }
+
+    /**
+     * The pin button: drop the pin at my CURRENT position. A cached or coarse location can be hundreds of metres off,
+     * so only a recent fix accurate to 15 m or better is used; until one arrives the button shows a spinner (tap it again
+     * to cancel). There is no timeout.
+     */
+    fun dropPinAtCurrentLocation() {
+        val m = map ?: return
+        val lc = m.locationComponent.takeIf { it.isLocationComponentActivated }
+        if (!hasLocation || lc == null) {
+            android.widget.Toast.makeText(context, "Allow location to drop a pin at your position", android.widget.Toast.LENGTH_LONG).show()
+            permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            return
+        }
+        fun good(l: Location?) = l != null && l.hasAccuracy() && l.accuracy <= 15f &&
+            android.os.SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos < 15_000_000_000L
+        val last = lc.lastKnownLocation
+        if (good(last)) { dropPinHere(last!!); return }
+        if (gettingFix) return
+        gettingFix = true
+        android.widget.Toast.makeText(context, "Getting an accurate GPS fix… tap the pin button to cancel", android.widget.Toast.LENGTH_LONG).show()
+
+        val engine = lc.locationEngine
+        var done = false
+        lateinit var cb: LocationEngineCallback<LocationEngineResult>
+        fun stop() { done = true; gettingFix = false; fixCancel[0] = null; engine?.removeLocationUpdates(cb) }
+        cb = object : LocationEngineCallback<LocationEngineResult> {
+            override fun onSuccess(result: LocationEngineResult?) {
+                val l = result?.lastLocation ?: return
+                if (!done && good(l)) { stop(); dropPinHere(l) }
+            }
+            override fun onFailure(exception: Exception) {
+                if (done) return
+                stop()
+                android.widget.Toast.makeText(context, "Couldn't get a GPS fix. Check that location is on.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+        fixCancel[0] = { if (!done) stop() }
+        engine?.requestLocationUpdates(
+            LocationEngineRequest.Builder(1000L).setPriority(LocationEngineRequest.PRIORITY_HIGH_ACCURACY).build(),
+            cb, Looper.getMainLooper()
+        )
+    }
+
     /** A text search starts fresh: reset the picked pills and the map filter, and drop the selected pin. */
     fun resetFilters() {
         filterUi.clear()
@@ -936,48 +1022,33 @@ fun MapScreen() {
             // ---- map-pin button: directly below the my-location button, same style.
             //      Drops a red pin at my current location (nothing without a GPS fix) and opens the "Dropped pin" sheet (footprints / pin only).
             //      While the footprint tool or that sheet is open the button is black; tapping it then closes them.
-            val fpActive = fp.mode != FpMode.Off || dropPin != null
+            val fpActive = fp.mode != FpMode.Off || dropPin != null || gettingFix
             SmallFloatingActionButton(
                 onClick = {
-                    if (fp.mode != FpMode.Off) {
+                    if (gettingFix) {
+                        fixCancel[0]?.invoke()                           // cancel the wait for a GPS fix
+                        android.widget.Toast.makeText(context, "Cancelled", android.widget.Toast.LENGTH_SHORT).show()
+                    } else if (fp.mode != FpMode.Off) {
                         if (fp.isDirty) fp.confirmDiscard = true else fp.discard()
                     } else if (dropPin != null) {
                         dropPin = null                                   // the pin stays: it was saved when dropped
                     } else {
-                        map?.let { m ->
-                            // the pin starts at my current location. No fix (or location off): don't drop, say why.
-                            val here = runCatching {
-                                m.locationComponent.takeIf { it.isLocationComponentActivated }?.lastKnownLocation
-                            }.getOrNull()
-                            if (here == null) {
-                                if (!hasLocation) {
-                                    android.widget.Toast.makeText(context, "Allow location to drop a pin at your position", android.widget.Toast.LENGTH_LONG).show()
-                                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                                } else {
-                                    android.widget.Toast.makeText(context, "Waiting for a GPS fix. Try again in a moment.", android.widget.Toast.LENGTH_LONG).show()
-                                }
-                                return@let
-                            }
-                            selected = null; place = null
-                            PinAnim.onTap(scope, m, null)
-                            if (transitUi.terminal != null) Transit.clear(m, transitUi)
-                            val p = Pin(nextId++, "Dropped pin", here.latitude, here.longitude)
-                            pins.add(p)                                  // auto-saved (pins are persisted on change); drawn as the red 3D pin
-                            dropPin = p
-                            // show the pin: centre on it at street zoom (pins only draw at street zoom)
-                            flyTo(here.latitude, here.longitude, maxOf(m.cameraPosition.zoom, ZOOM_STREET))
-                        }
+                        dropPinAtCurrentLocation()
                     }
                 },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = bottom),
                 containerColor = if (fpActive) androidx.compose.ui.graphics.Color.Black else androidx.compose.ui.graphics.Color.White,
                 contentColor = if (fpActive) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black,
             ) {
-                Icon(
-                    painterResource(R.drawable.ic_map_pin),
-                    contentDescription = "Drop a pin",
-                    modifier = Modifier.size(28.dp),
-                )
+                if (gettingFix) {
+                    CircularProgressIndicator(Modifier.size(24.dp), color = androidx.compose.ui.graphics.Color.White, strokeWidth = 2.5.dp)
+                } else {
+                    Icon(
+                        painterResource(R.drawable.ic_map_pin),
+                        contentDescription = "Drop a pin",
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
             }
         }
 
