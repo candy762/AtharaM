@@ -368,6 +368,8 @@ fun MapScreen() {
     var selected by remember { mutableStateOf<Pin?>(null) }          // a dropped pin whose sheet is open
     val fp = remember { FootprintEditor(FpStore.load(context)) }     // building-polygon ("pin footprint") tool
     var dropPin by remember { mutableStateOf<Pin?>(null) }           // pin just dropped by the pin button: its "Dropped pin" sheet is open
+    var fpPinId by remember { mutableStateOf<Long?>(null) }          // pin that started the footprint tool: moves to the new footprint's centre when saved
+    var fpIdsBefore by remember { mutableStateOf<Set<Any>>(emptySet()) }
     var dropBarPx by remember { mutableIntStateOf(0) }               // measured height of that sheet (lifts the buttons)
     var fpBarPx by remember { mutableIntStateOf(0) }                 // measured height of the footprint toolbar (lifts the buttons)
     var transitCardPx by remember { mutableIntStateOf(0) }           // measured height of the transit card (lifts the locate button)
@@ -421,7 +423,8 @@ fun MapScreen() {
             map = m
             m.uiSettings.isCompassEnabled = false // compass button removed
             hideCompassView(mapView) // isCompassEnabled=false alone can leave the view visible
-            m.uiSettings.isAttributionEnabled = true
+            m.uiSettings.isLogoEnabled = false         // MapLibre logo hidden
+            m.uiSettings.isAttributionEnabled = false  // "i" button hidden (data credit: OpenStreetMap contributors, OpenFreeMap)
             m.setMinZoomPreference(1.0)
             m.setMaxZoomPreference(20.0) // beyond this, tilted extrusions start clipping against the camera
             // start from the last viewed place (or a tilted world view the very first time)
@@ -525,6 +528,17 @@ fun MapScreen() {
         FpLayers.pushTrack(st, fp.gps.track.toList())
     }
     LaunchedEffect(selected, place) { if (selected != null || place != null) dropPin = null } // another pin's sheet replaces it
+    // "Create building footprints": once the new footprint is saved, the pin moves to its centre (cancelled: it stays where it was dropped)
+    LaunchedEffect(fp.mode, fp.saved.toList()) {
+        val id = fpPinId ?: return@LaunchedEffect
+        val made = fp.saved.firstOrNull { (it.id as Any) !in fpIdsBefore }
+        if (made != null) {
+            val c = FpGeo.centroid(made.ring)
+            val i = pins.indexOfFirst { it.id == id }
+            if (i >= 0) pins[i] = pins[i].copy(lat = c.lat, lon = c.lon)
+            fpPinId = null
+        } else if (fp.mode == FpMode.Off) fpPinId = null
+    }
     LaunchedEffect(fp.gps.active) { mapView.keepScreenOn = fp.gps.active }
     DisposableEffect(Unit) { onDispose { fp.gps.stop() } }
     // system back closes the footprint tool first
@@ -920,7 +934,7 @@ fun MapScreen() {
             }
 
             // ---- map-pin button: directly below the my-location button, same style.
-            //      Drops a red pin at the map centre and opens the "Dropped pin" sheet (footprints / pin only).
+            //      Drops a red pin at my current location (nothing without a GPS fix) and opens the "Dropped pin" sheet (footprints / pin only).
             //      While the footprint tool or that sheet is open the button is black; tapping it then closes them.
             val fpActive = fp.mode != FpMode.Off || dropPin != null
             SmallFloatingActionButton(
@@ -930,16 +944,28 @@ fun MapScreen() {
                     } else if (dropPin != null) {
                         dropPin = null                                   // the pin stays: it was saved when dropped
                     } else {
-                        selected = null; place = null
                         map?.let { m ->
+                            // the pin starts at my current location. No fix (or location off): don't drop, say why.
+                            val here = runCatching {
+                                m.locationComponent.takeIf { it.isLocationComponentActivated }?.lastKnownLocation
+                            }.getOrNull()
+                            if (here == null) {
+                                if (!hasLocation) {
+                                    android.widget.Toast.makeText(context, "Allow location to drop a pin at your position", android.widget.Toast.LENGTH_LONG).show()
+                                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                                } else {
+                                    android.widget.Toast.makeText(context, "Waiting for a GPS fix. Try again in a moment.", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                                return@let
+                            }
+                            selected = null; place = null
                             PinAnim.onTap(scope, m, null)
                             if (transitUi.terminal != null) Transit.clear(m, transitUi)
-                            m.cameraPosition.target?.let { c ->
-                                val p = Pin(nextId++, "Dropped pin", c.latitude, c.longitude)
-                                pins.add(p)                              // auto-saved (pins are persisted on change); drawn as the red 3D pin
-                                dropPin = p
-                                if (m.cameraPosition.zoom < 16.5) m.animateCamera(CameraUpdateFactory.zoomTo(17.0), 600) // pins show at street zoom
-                            }
+                            val p = Pin(nextId++, "Dropped pin", here.latitude, here.longitude)
+                            pins.add(p)                                  // auto-saved (pins are persisted on change); drawn as the red 3D pin
+                            dropPin = p
+                            // show the pin: centre on it at street zoom (pins only draw at street zoom)
+                            flyTo(here.latitude, here.longitude, maxOf(m.cameraPosition.zoom, ZOOM_STREET))
                         }
                     }
                 },
@@ -948,7 +974,7 @@ fun MapScreen() {
                 contentColor = if (fpActive) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black,
             ) {
                 Icon(
-                    painterResource(R.drawable.ic_map_pins),
+                    painterResource(R.drawable.ic_map_pin),
                     contentDescription = "Drop a pin",
                     modifier = Modifier.size(28.dp),
                 )
@@ -960,7 +986,10 @@ fun MapScreen() {
             BackHandler { dropPin = null }
             DropPinSheet(
                 onClose = { dropPin = null },
-                onFootprints = { dropPin = null; startFootprintTool() },
+                onFootprints = {
+                    fpPinId = dropPin?.id; fpIdsBefore = fp.saved.map { it.id as Any }.toSet()
+                    dropPin = null; startFootprintTool()
+                },
                 onPinOnly = { dropPin = null },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
                     .onSizeChanged { dropBarPx = it.height },

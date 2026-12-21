@@ -12,11 +12,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val MaterialRed = Color(0xFFE53935)   // same red as the dropped 3D pin on the map
 private val Teal = Color(0xFF00897B)          // Material Teal 600
 private val TealTint = Color(0xFFE0F2F1)      // Teal 50: the toned-down "Pin only" pill
 private val TealDeep = Color(0xFF00695C)      // Teal 800
@@ -52,12 +52,10 @@ fun DropPinSheet(
             Box(Modifier.align(Alignment.CenterHorizontally).size(width = 40.dp, height = 4.dp)
                 .clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outlineVariant))
 
-            // header: red location icon, title, X at the far right
+            // header: title, X at the far right
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(IconLocationOn, contentDescription = null, tint = MaterialRed, modifier = Modifier.size(28.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Dropped pin", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
-                IconButton(onClose) { Icon(Icons.Default.Close, contentDescription = "Close (pin is saved)") }
+                Text("Dropped pin", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontSize = 28.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                IconButton(onClose, Modifier.size(40.dp)) { Icon(Icons.Default.Close, contentDescription = "Close (pin is saved)") }
             }
 
             // two compact pills, side by side, equal width
@@ -69,7 +67,7 @@ fun DropPinSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = Teal, contentColor = Color.White),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
-                    Icon(FpIconBuilding, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(painterResource(R.drawable.ic_map_pins_solid), contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Create building footprints", fontSize = 12.sp, lineHeight = 14.sp, maxLines = 2)
                 }

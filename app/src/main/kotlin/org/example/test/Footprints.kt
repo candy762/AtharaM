@@ -14,6 +14,9 @@ import android.view.MotionEvent
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -919,13 +922,22 @@ fun FootprintToolbar(ed: FootprintEditor, onStartWalk: () -> Unit, modifier: Mod
                     .clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outlineVariant))
 
                 // header: icon tile + title + hint
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
                     Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(FpBlueTint), contentAlignment = Alignment.Center) {
                         Icon(FpIconBuilding, contentDescription = null, tint = FpBlue, modifier = Modifier.size(32.dp))
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
                         Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    // Details (name / business / type) and X, top-right. X closes the tool (asks first if there are unsaved changes)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton({ ed.saveAfterDetails = false; ed.detailsOpen = true }, Modifier.size(40.dp)) {
+                            Icon(Icons.Default.Edit, contentDescription = "Details")
+                        }
+                        IconButton({ if (ed.isDirty) ed.confirmDiscard = true else ed.discard() }, Modifier.size(40.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Close")
+                        }
                     }
                 }
 
@@ -979,32 +991,17 @@ fun FootprintToolbar(ed: FootprintEditor, onStartWalk: () -> Unit, modifier: Mod
                 // live polygon preview
                 FpPreview(d.ring, outlines, ed.selectedVertex, Modifier.fillMaxWidth().height(120.dp))
 
-                // bottom buttons
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ if (ed.isDirty) ed.confirmDiscard = true else ed.discard() }, Modifier.weight(1f).height(56.dp), contentPadding = pad) { Text("Cancel") }
-                    if (ed.mode == FpMode.Draw) {
-                        Button(
-                            { ed.closeDraw()?.let { FpTap.toast(ctx, it) } },
-                            Modifier.weight(2.5f).height(56.dp),
-                        ) {
-                            Icon(FpIconCheck, contentDescription = null, modifier = Modifier.size(28.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Done", style = MaterialTheme.typography.titleLarge)
-                        }
-                    } else {
-                        FilledTonalButton({ ed.saveAfterDetails = false; ed.detailsOpen = true }, Modifier.weight(1.2f).height(56.dp), contentPadding = pad) { Text("Details") }
-                        Button(
-                            {
-                                val err = ed.validate()
-                                when {
-                                    err != null -> FpTap.toast(ctx, err)
-                                    ed.needsDetailsBeforeSave -> { ed.saveAfterDetails = true; ed.detailsOpen = true }
-                                    else -> ed.commit()
-                                }
-                            },
-                            Modifier.weight(1.2f).height(56.dp), contentPadding = pad,
-                        ) { Text("Save") }
-                    }
+                // the only bottom button: Save (saves directly; an unnamed footprint gets an automatic name, Details is in the header)
+                Button(
+                    {
+                        val err = ed.validate()
+                        if (err != null) FpTap.toast(ctx, err) else ed.commit()
+                    },
+                    Modifier.fillMaxWidth().height(56.dp),
+                ) {
+                    Icon(FpIconCheck, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Save", style = MaterialTheme.typography.titleLarge)
                 }
             }
         }
