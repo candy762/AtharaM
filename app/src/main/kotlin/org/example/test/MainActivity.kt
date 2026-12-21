@@ -672,19 +672,6 @@ fun MapScreen() {
             android.widget.Toast.makeText(context, "Zoom in to street level to trace or pick buildings", android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    /** Drops the red pin exactly at [loc], opens its sheet and flies there, then lets a better fix refine it for 10 s. */
-    fun dropPinHere(loc: Location) {
-        val m = map ?: return
-        selected = null; place = null
-        PinAnim.onTap(scope, m, null)
-        if (transitUi.terminal != null) Transit.clear(m, transitUi)
-        val p = Pin(nextId++, "Dropped pin", loc.latitude, loc.longitude)
-        pins.add(p)                                  // auto-saved (pins are persisted on change); drawn as the red 3D pin
-        dropPin = p
-        flyTo(loc.latitude, loc.longitude, maxOf(m.cameraPosition.zoom, ZOOM_STREET)) // pins only draw at street zoom
-        refinePin(p.id, if (loc.hasAccuracy()) loc.accuracy else 15f)
-    }
-
     /** For 10 s after the drop, nudge the pin whenever a more accurate fix arrives. */
     fun refinePin(id: Long, startAcc: Float) {
         val engine = map?.locationComponent?.takeIf { it.isLocationComponentActivated }?.locationEngine ?: return
@@ -710,6 +697,19 @@ fun MapScreen() {
             cb, Looper.getMainLooper()
         )
         scope.launch { delay(10_000); stop() }
+    }
+
+    /** Drops the red pin exactly at [loc], opens its sheet and flies there, then lets a better fix refine it for 10 s. */
+    fun dropPinHere(loc: Location) {
+        val m = map ?: return
+        selected = null; place = null
+        PinAnim.onTap(scope, m, null)
+        if (transitUi.terminal != null) Transit.clear(m, transitUi)
+        val p = Pin(nextId++, "Dropped pin", loc.latitude, loc.longitude)
+        pins.add(p)                                  // auto-saved (pins are persisted on change); drawn as the red 3D pin
+        dropPin = p
+        flyTo(loc.latitude, loc.longitude, maxOf(m.cameraPosition.zoom, ZOOM_STREET)) // pins only draw at street zoom
+        refinePin(p.id, if (loc.hasAccuracy()) loc.accuracy else 15f)
     }
 
     /**
