@@ -13,6 +13,23 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +37,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
@@ -41,6 +59,8 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
+import org.maplibre.geojson.MultiLineString
+import org.maplibre.geojson.MultiPolygon
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
 import kotlin.math.abs
@@ -689,13 +709,148 @@ object FpTap {
         return true
     }
 
+    /** A faint background shape for the sheet's preview: a road line or a building outline near the footprint. */
+    class Outline(val pts: List<Pt>, val closed: Boolean)
+
+    /** Rendered roads / building outlines around [ring] (capped), for the preview background. Main thread only. */
+    fun nearbyOutlines(m: MapLibreMap, ring: List<Pt>): List<Outline> {
+        val style = m.style ?: return emptyList()
+        if (ring.isEmpty()) return emptyList()
+        val padLat = max((ring.maxOf { it.lat } - ring.minOf { it.lat }) * 0.8, 0.00035)
+        val padLon = max((ring.maxOf { it.lon } - ring.minOf { it.lon }) * 0.8, 0.00035)
+        val corners = listOf(
+            LatLng(ring.minOf { it.lat } - padLat, ring.minOf { it.lon } - padLon),
+            LatLng(ring.minOf { it.lat } - padLat, ring.maxOf { it.lon } + padLon),
+            LatLng(ring.maxOf { it.lat } + padLat, ring.minOf { it.lon } - padLon),
+            LatLng(ring.maxOf { it.lat } + padLat, ring.maxOf { it.lon } + padLon),
+        ).map { m.projection.toScreenLocation(it) }
+        val rect = RectF(corners.minOf { it.x }, corners.minOf { it.y }, corners.maxOf { it.x }, corners.maxOf { it.y })
+
+        val roadIds = style.layers.filterIsInstance<LineLayer>()
+            .filter { runCatching { it.sourceLayer }.getOrNull() == "transportation" }.map { it.id }
+        val buildingIds = listOf("osm-footprint-fill", FpLayers.FILL).filter { style.getLayer(it) != null }
+
+        fun pts(l: List<Point>) = l.map { Pt(it.latitude(), it.longitude()) }
+        val out = ArrayList<Outline>()
+        if (roadIds.isNotEmpty()) m.queryRenderedFeatures(rect, *roadIds.toTypedArray()).take(200).forEach { f ->
+            when (val g = f.geometry()) {
+                is LineString -> out.add(Outline(pts(g.coordinates()), false))
+                is MultiLineString -> g.coordinates().forEach { out.add(Outline(pts(it), false)) }
+                else -> {}
+            }
+        }
+        if (buildingIds.isNotEmpty()) m.queryRenderedFeatures(rect, *buildingIds.toTypedArray()).take(80).forEach { f ->
+            when (val g = f.geometry()) {
+                is Polygon -> g.coordinates().firstOrNull()?.let { out.add(Outline(pts(it), true)) }
+                is MultiPolygon -> g.coordinates().forEach { poly -> poly.firstOrNull()?.let { out.add(Outline(pts(it), true)) } }
+                else -> {}
+            }
+        }
+        return out
+    }
+
     fun toast(ctx: Context, s: String) = Toast.makeText(ctx, s, Toast.LENGTH_SHORT).show()
 }
 
 // ---------------------------------------------------------------- UI
 
+// Footprint sheet palette: Material Blue 700 + light tints (replaces the theme's purple/dynamic primary for this sheet only).
+private val FpBlue = Color(0xFF1976D2)
+private val FpBlueTint = Color(0xFFE3F0FC)
+private val FpBlueDeep = Color(0xFF0D47A1)
+
+private fun fpIcon(name: String, path: String): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        .addPath(addPathNodes(path), fill = SolidColor(Color.Black))
+        .build()
+
+private val FpIconUndo = fpIcon("undo", "M12.5,8c-2.65,0 -5.05,0.99 -6.9,2.6L2,7v9h9l-3.62,-3.62c1.39,-1.16 3.16,-1.88 5.12,-1.88 3.54,0 6.55,2.31 7.6,5.5l2.37,-0.78C21.08,11.03 17.15,8 12.5,8z")
+private val FpIconRedo = fpIcon("redo", "M18.4,10.6C16.55,8.99 14.15,8 11.5,8c-4.65,0 -8.58,3.03 -9.96,7.22L3.9,16c1.05,-3.19 4.05,-5.5 7.6,-5.5 1.95,0 3.73,0.72 5.12,1.88L13,16h9V7l-3.6,3.6z")
+private val FpIconDelete = fpIcon("delete", "M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z")
+private val FpIconCheck = fpIcon("check", "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z")
+private val FpIconLocate = fpIcon("my_location", "M12,8c-2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4 -1.79,-4 -4,-4zM20.94,11c-0.46,-4.17 -3.77,-7.48 -7.94,-7.94L13,1h-2v2.06C6.83,3.52 3.52,6.83 3.06,11L1,11v2h2.06c0.46,4.17 3.77,7.48 7.94,7.94L11,23h2v-2.06c4.17,-0.46 7.48,-3.77 7.94,-7.94L23,13v-2h-2.06zM12,19c-3.87,0 -7,-3.13 -7,-7s3.13,-7 7,-7 7,3.13 7,7 -3.13,7 -7,7z")
+private val FpIconBuilding = fpIcon("apartment", "M17,11L17,5c0,-1.1 -0.9,-2 -2,-2L9,3c-1.1,0 -2,0.9 -2,2v2L5,7c-1.1,0 -2,0.9 -2,2v12h8v-4h2v4h8L21,13c0,-1.1 -0.9,-2 -2,-2h-2zM7,19L5,19v-2h2v2zM7,15L5,15v-2h2v2zM7,11L5,11L5,9h2v2zM11,15L9,15v-2h2v2zM11,11L9,11L9,9h2v2zM11,7L9,7L9,5h2v2zM15,15h-2v-2h2v2zM15,11h-2L13,9h2v2zM15,7h-2L13,5h2v2zM19,19h-2v-2h2v2zM19,15h-2v-2h2v2z")
+
+/** Icon-over-label outlined action tile (Undo / Redo / Remove point). */
 @Composable
-fun FootprintToolbar(ed: FootprintEditor, onStartWalk: () -> Unit, modifier: Modifier = Modifier) {
+private fun FpAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)
+    Column(
+        modifier
+            .clip(RoundedCornerShape(20.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = ink)
+        Text(label, style = MaterialTheme.typography.labelLarge, color = ink, textAlign = TextAlign.Center, minLines = 2, maxLines = 2)
+    }
+}
+
+/** Lightweight live drawing of the shape being edited (no second map view), over faint nearby roads / outlines. */
+@Composable
+private fun FpPreview(ring: List<Pt>, outlines: List<FpTap.Outline>, selected: Int, modifier: Modifier = Modifier) {
+    Box(modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFFECEFF3))) {
+        Canvas(Modifier.fillMaxSize()) {
+            if (ring.isEmpty()) return@Canvas
+            val lat0 = ring.sumOf { it.lat } / ring.size
+            val kx = cos(Math.toRadians(lat0))
+            val minX = ring.minOf { it.lon * kx }; val maxX = ring.maxOf { it.lon * kx }
+            val minY = ring.minOf { -it.lat }; val maxY = ring.maxOf { -it.lat }
+            val spanX = max(maxX - minX, 1e-9); val spanY = max(maxY - minY, 1e-9)
+            val pad = 28.dp.toPx()
+            val s = minOf((size.width - 2 * pad) / spanX, (size.height - 2 * pad) / spanY).toFloat()
+            val offX = (size.width - (spanX * s).toFloat()) / 2f
+            val offY = (size.height - (spanY * s).toFloat()) / 2f
+            fun at(p: Pt) = Offset(offX + ((p.lon * kx - minX) * s).toFloat(), offY + ((-p.lat - minY) * s).toFloat())
+            fun pathOf(l: List<Pt>, close: Boolean) = androidx.compose.ui.graphics.Path().apply {
+                l.forEachIndexed { i, p -> val o = at(p); if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y) }
+                if (close) close()
+            }
+
+            // faint context: buildings first, roads on top (white, like the mockup)
+            outlines.filter { it.closed && it.pts.size >= 3 }.forEach {
+                val path = pathOf(it.pts, true)
+                drawPath(path, Color(0xFFDDE2E8))
+                drawPath(path, Color(0xFFC9D0D8), style = Stroke(1.dp.toPx()))
+            }
+            outlines.filter { !it.closed && it.pts.size >= 2 }.forEach {
+                drawPath(pathOf(it.pts, false), Color.White,
+                    style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+
+            val pts = ring.map { at(it) }
+            if (pts.size >= 3) {
+                val path = pathOf(ring, true)
+                drawPath(path, FpBlue.copy(alpha = 0.28f))
+                drawPath(path, FpBlue, style = Stroke(2.5.dp.toPx(), join = StrokeJoin.Round))
+            } else if (pts.size == 2) {
+                drawLine(FpBlue, pts[0], pts[1], strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round)
+            }
+            pts.forEachIndexed { i, p ->
+                val sel = i == selected
+                drawCircle(Color.White, radius = (if (sel) 9.dp else 8.dp).toPx(), center = p)
+                drawCircle(if (sel) FpBlueDeep else FpBlue, radius = (if (sel) 6.dp else 5.dp).toPx(), center = p)
+            }
+        }
+        if (ring.isEmpty()) {
+            Text("Points you place will show here", Modifier.align(Alignment.Center),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(
+            "Drag points to adjust",
+            Modifier.align(Alignment.TopEnd).padding(8.dp)
+                .background(Color.White.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+fun FootprintToolbar(ed: FootprintEditor, onStartWalk: () -> Unit, modifier: Modifier = Modifier, map: MapLibreMap? = null) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val d = ed.draft
@@ -714,69 +869,131 @@ fun FootprintToolbar(ed: FootprintEditor, onStartWalk: () -> Unit, modifier: Mod
         }.joinToString(" · ")
     }
 
-    val title = if (ed.mode == FpMode.Draw) "Draw building footprint" else d.label
+    val title = if (ed.mode == FpMode.Draw) "Draw Building Footprint" else d.label
     val hint = when {
         ed.mode == FpMode.Draw && gps.active ->
             "Walk to each corner and tap Mark corner. The blue line is the path you walked. You can still tap the map to add points."
-        ed.mode == FpMode.Draw && d.ring.isEmpty() ->
-            "Tap the map to place points, or tap a building outline to edit it. Long-press to start a point on top of a building."
-        ed.mode == FpMode.Draw -> "${d.ring.size} point(s). Tap Done to close the shape (3+ points)."
-        else -> "Drag ● points · tap ○ to add a point · drag the black dot to move it all · %,.0f m²".format(FpGeo.areaM2(d.ring))
+        ed.mode == FpMode.Draw -> "Tap to place points, or drag to reposition. Long-press to add a point."
+        else -> "Drag ● points · tap ○ to add a point · drag the black dot to move it all"
     }
 
-    Card(modifier.fillMaxWidth(), elevation = CardDefaults.cardElevation(6.dp)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            selInfo?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
+    // faint roads / outlines behind the preview; re-queried when the shape's bounds move by ~10 m or more
+    val r = d.ring
+    val boundsKey = if (r.isEmpty()) null else listOf(r.minOf { it.lat }, r.maxOf { it.lat }, r.minOf { it.lon }, r.maxOf { it.lon })
+        .map { Math.round(it * 10_000) }
+    val outlines by produceState<List<FpTap.Outline>>(emptyList(), map, boundsKey) {
+        value = if (map == null) emptyList() else runCatching { FpTap.nearbyOutlines(map, r) }.getOrDefault(emptyList())
+    }
 
-            if (ed.mode == FpMode.Draw) {
-                if (!gps.active) {
-                    FilledTonalButton(onStartWalk, Modifier.fillMaxWidth(), contentPadding = pad) { Text("Walk mode: mark corners with GPS") }
-                } else {
-                    Text(
-                        if (acc != null) "GPS ±%.0f m · %d path points".format(acc, gps.trackVersion.let { gps.track.size })
-                        else "Waiting for a GPS fix…",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            {
-                                val err = ed.markCorner()
-                                if (err != null) FpTap.toast(ctx, err) else haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            },
-                            Modifier.weight(2f), contentPadding = pad,
-                        ) { Text("Mark corner") }
-                        OutlinedButton({ gps.stop() }, Modifier.weight(1f), contentPadding = pad) { Text("Stop") }
+    // Blue (#1976D2) instead of the purple / wallpaper-derived primary, for everything inside this sheet.
+    val scheme = MaterialTheme.colorScheme.copy(
+        primary = FpBlue, onPrimary = Color.White,
+        primaryContainer = FpBlueTint, onPrimaryContainer = FpBlueDeep,
+        secondaryContainer = FpBlueTint, onSecondaryContainer = FpBlueDeep,
+    )
+    MaterialTheme(colorScheme = scheme, typography = MaterialTheme.typography, shapes = MaterialTheme.shapes) {
+        Surface(
+            modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.72f).dp), // taller content scrolls
+            shape = RoundedCornerShape(28.dp),
+            color = Color(0xFFF8FAFD),
+            tonalElevation = 2.dp,
+            shadowElevation = 8.dp,
+        ) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // drag handle (decorative)
+                Box(Modifier.align(Alignment.CenterHorizontally).size(width = 40.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.outlineVariant))
+
+                // header: icon tile + title + hint
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(FpBlueTint), contentAlignment = Alignment.Center) {
+                        Icon(FpIconBuilding, contentDescription = null, tint = FpBlue, modifier = Modifier.size(32.dp))
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-            }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({ ed.undo() }, Modifier.weight(1f), enabled = ed.canUndo, contentPadding = pad) { Text("Undo") }
-                OutlinedButton({ ed.redo() }, Modifier.weight(1f), enabled = ed.canRedo, contentPadding = pad) { Text("Redo") }
-                OutlinedButton(
-                    { ed.deleteSelectedVertex()?.let { FpTap.toast(ctx, it) } },
-                    Modifier.weight(1.4f), enabled = ed.selectedVertex >= 0, contentPadding = pad,
-                ) { Text("Remove point", maxLines = 1) }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton({ if (ed.isDirty) ed.confirmDiscard = true else ed.discard() }, Modifier.weight(1f), contentPadding = pad) { Text("Cancel") }
                 if (ed.mode == FpMode.Draw) {
-                    Button({ ed.closeDraw()?.let { FpTap.toast(ctx, it) } }, Modifier.weight(2f), contentPadding = pad) { Text("Done") }
-                } else {
-                    FilledTonalButton({ ed.saveAfterDetails = false; ed.detailsOpen = true }, Modifier.weight(1f), contentPadding = pad) { Text("Details") }
-                    Button(
-                        {
-                            val err = ed.validate()
-                            when {
-                                err != null -> FpTap.toast(ctx, err)
-                                ed.needsDetailsBeforeSave -> { ed.saveAfterDetails = true; ed.detailsOpen = true }
-                                else -> ed.commit()
-                            }
-                        },
-                        Modifier.weight(1f), contentPadding = pad,
-                    ) { Text("Save") }
+                    if (!gps.active) {
+                        // walk-mode banner
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(FpBlueTint)
+                                .clickable(onClick = onStartWalk).padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(FpIconLocate, contentDescription = null, tint = FpBlue)
+                            Text("Walk mode: mark corners with GPS", style = MaterialTheme.typography.bodyLarge, color = FpBlue)
+                        }
+                    } else {
+                        Text(
+                            if (acc != null) "GPS ±%.0f m · %d path points".format(acc, gps.trackVersion.let { gps.track.size })
+                            else "Waiting for a GPS fix…",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                {
+                                    val err = ed.markCorner()
+                                    if (err != null) FpTap.toast(ctx, err) else haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                Modifier.weight(2f), contentPadding = pad,
+                            ) { Text("Mark corner") }
+                            OutlinedButton({ gps.stop() }, Modifier.weight(1f), contentPadding = pad) { Text("Stop") }
+                        }
+                    }
+                }
+
+                selInfo?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = FpBlue) }
+
+                // stats
+                Text(
+                    "Points: ${d.ring.size} • Area: %,.0f m²".format(FpGeo.areaM2(d.ring)),
+                    Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                // actions
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FpAction(FpIconUndo, "Undo", ed.canUndo, { ed.undo() }, Modifier.weight(1f).fillMaxHeight())
+                    FpAction(FpIconRedo, "Redo", ed.canRedo, { ed.redo() }, Modifier.weight(1f).fillMaxHeight())
+                    FpAction(FpIconDelete, "Remove point", ed.selectedVertex >= 0,
+                        { ed.deleteSelectedVertex()?.let { FpTap.toast(ctx, it) } }, Modifier.weight(1f).fillMaxHeight())
+                }
+
+                // live polygon preview
+                FpPreview(d.ring, outlines, ed.selectedVertex, Modifier.fillMaxWidth().height(120.dp))
+
+                // bottom buttons
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ if (ed.isDirty) ed.confirmDiscard = true else ed.discard() }, Modifier.weight(1f).height(56.dp), contentPadding = pad) { Text("Cancel") }
+                    if (ed.mode == FpMode.Draw) {
+                        Button(
+                            { ed.closeDraw()?.let { FpTap.toast(ctx, it) } },
+                            Modifier.weight(2.5f).height(56.dp),
+                        ) {
+                            Icon(FpIconCheck, contentDescription = null, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Done", style = MaterialTheme.typography.titleLarge)
+                        }
+                    } else {
+                        FilledTonalButton({ ed.saveAfterDetails = false; ed.detailsOpen = true }, Modifier.weight(1.2f).height(56.dp), contentPadding = pad) { Text("Details") }
+                        Button(
+                            {
+                                val err = ed.validate()
+                                when {
+                                    err != null -> FpTap.toast(ctx, err)
+                                    ed.needsDetailsBeforeSave -> { ed.saveAfterDetails = true; ed.detailsOpen = true }
+                                    else -> ed.commit()
+                                }
+                            },
+                            Modifier.weight(1.2f).height(56.dp), contentPadding = pad,
+                        ) { Text("Save") }
+                    }
                 }
             }
         }

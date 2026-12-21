@@ -946,6 +946,7 @@ fun MapScreen() {
             },
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
                 .onSizeChanged { fpBarPx = it.height },
+            map = map,
         )
 
         // ---- floor selector (indoor mode only)
